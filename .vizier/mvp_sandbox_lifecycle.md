@@ -17,3 +17,23 @@ Anchors: daemon/runtime.rs (execute), daemon/exec.rs (timeout/kill), teardown.rs
 
 ---
 
+
+---
+Update (T+5): Introduce Persistent Sandbox Mode
+- Problem: Current lifecycle only supports run_once ephemeral execution with automatic teardown. We need a persistent sandbox that remains alive to run multiple commands until explicitly destroyed.
+- Scope: Add a parallel lifecycle to ephemeral runs: Create → Ready → Exec (repeatable) → Destroy. Support a long-lived init process inside the sandbox that accepts commands.
+- Acceptance Criteria (Product-level):
+  1) API: New/extended requests allow creating a sandbox (Create), executing commands within it (ExecInSandbox), querying status (Status/Events), and destroying it (Destroy). Each operation returns clear outcomes and reasons on failure.
+  2) Persistence: After Create succeeds, the sandbox persists across multiple exec calls without implicit teardown; work dir and allocated resources remain until Destroy.
+  3) Isolation parity: Persistent mode uses the same or stronger isolation controls as ephemeral runs when those are available; in current host-exec mode, behavior is emulated with a controlled working directory and process scoping.
+  4) Command semantics: Each exec provides argv, env, cwd (default sandbox root/work dir), optional timeout and cancellation token; returns exit_code, stdout, stderr, and timing metrics. Timeouts affect the command only, not the sandbox survival.
+  5) Concurrency: Reject concurrent execs on the same sandbox with a clear error; queueing is out of scope for MVP.
+  6) Teardown: Destroy guarantees termination of any in-sandbox processes, release of resources, and removal of sandbox directories; idempotent.
+  7) Observability: Status exposes sandbox phase (Creating, Ready, ExecRunning, ExecTimedOut, Destroying, Destroyed) and last N command results in memory; tracing includes sandbox_id and command_id.
+  8) CLI/Daemon parity: Library InProcessClient and socket client both support the persistent lifecycle; CLI offers `sandboxctl create`, `exec`, `status`, `destroy` happy path.
+- Notes:
+  - Keep implementation open: a resident process vs per-exec spawn is a trade space; acceptance focuses on observable behavior and lifecycle guarantees.
+
+
+---
+
