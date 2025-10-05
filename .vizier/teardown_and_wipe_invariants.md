@@ -12,3 +12,18 @@ Immediate Next Increments (Product-Level):
 
 ---
 
+
+---
+Update (T+6)
+
+Progress
+- TeardownPlan removes per-run work dir; idempotent.
+- Socket server ensures socket file is removed on shutdown.
+
+Next Increments
+- Broaden invariants to include mounts, cgroups, and process tree termination for persistent sandboxes.
+- Add audit helper to verify no residue under state_dir and no leaked fds.
+
+
+---
+

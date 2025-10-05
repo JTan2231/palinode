@@ -10,3 +10,23 @@ Update (T+4): Honor timeout semantics end-to-end; reflect phase logging; keep pa
 
 ---
 
+
+---
+Update (T+6)
+
+Progress
+- Implemented framed JSON over UNIX socket with length-prefixed protocol.
+- Socket server binds, accepts connections, and handles RunOnce requests by delegating to SupervisorRuntime.
+- SocketClient implemented; parity tests compare Socket vs InProcess run_once outcomes and invalid-request errors.
+- Socket file cleanup ensured on server shutdown via Drop guard.
+
+Next Increments
+- Implement Status action over socket, and extend routing for future Create/Exec/Destroy.
+- Define protocol versioning and error mapping contract; include ReasonCode coverage table.
+- Add graceful shutdown and backpressure handling (connection limit, timeouts) and socket permissions/umask guidance.
+- Wire binaries: sandboxd runs the server; sandboxctl invokes SocketClient.
+- Add end-to-end tests invoking binaries and asserting parity with library path.
+
+
+---
+

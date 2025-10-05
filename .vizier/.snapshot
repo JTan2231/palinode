@@ -1,30 +1,23 @@
-SNAPSHOT — palinode (time T+5)
+SNAPSHOT — palinode (time T+6)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
   - api/mod.rs defines SandboxRequest/Response, Run/Create/Destroy/Status types, ResourceLimits, PolicyHints, ReasonCode, SandboxPhase, and SandboxId.
   - lib.rs re-exports public client traits/types and error/result and metrics.
-  - Client implementations: InProcessClient delegates run_once to SupervisorRuntime; create/destroy/status unimplemented. SocketClient exists but transport is not implemented.
+  - Client implementations:
+    • InProcessClient delegates run_once to SupervisorRuntime; create/destroy/status unimplemented.
+    • SocketClient now implemented: connects to UNIX socket, uses length-prefixed framing with JSON payloads; supports run_once; other actions pending.
+- Orchestration layer over UNIX socket:
+  - api/socket.rs implements SandboxdSocketServer: binds/removes socket file, accepts connections, reads/writes framed JSON, routes RunOnce to Supervisor, returns structured errors; Status handler returns explicit not-implemented. Socket file cleaned up via Drop guard.
+  - Tests cover: run_once parity between SocketClient and InProcessClient; invalid request propagation over socket.
 - Supervisor & runtime behavior (host-only execution; timeout + phase logging):
   - daemon/supervisor.rs wires DaemonConfig and SupervisorRuntime; exposes run_once that calls runtime.execute.
-  - daemon/runtime.rs execute(request):
-    - Validates non-empty command; allocates SandboxId; prepares sandbox work dir under config.work_dir/<id>.
-    - Emits phase transitions via tracing (Preparing → Launching → Running → Teardown → Finished).
-    - Delegates to daemon/exec.rs with optional timeout derived from request.timeout_secs.
-    - Maps outcomes:
-      • Success: exit_code=Some(0), reason=None.
-      • Non-zero exit: reason=ExecFailed.
-      • Spawn failure: reason=ExecFailed with stderr populated from error.
-      • Timeout: exit_code=None, reason=Timeout; returns captured stdout/stderr up to kill.
-    - Invokes TeardownPlan and propagates teardown errors; removes sandbox work dir.
+  - daemon/runtime.rs execute(request): validates non-empty command; allocates SandboxId; prepares sandbox work dir; emits phase transitions (Preparing → Launching → Running → Teardown → Finished); delegates to daemon/exec.rs with optional timeout; maps outcomes (success, non-zero exit => ExecFailed, spawn failure => ExecFailed with stderr, timeout => Timeout with no exit_code); invokes TeardownPlan and removes sandbox dir.
   - daemon/exec.rs runs the command on the host in the sandbox work dir, sets env from request, captures stdout/stderr concurrently, supports kill-on-drop, and enforces optional timeout (kills process, waits, returns TimedOut with captured output).
   - daemon/config.rs prepares state/log/work dirs and socket path (defaults under temp/palinode or PALINODE_STATE_DIR override).
-- Socket server skeleton:
-  - api/socket.rs contains SandboxdSocketServer stub; no request handling yet. SocketClient::send_request returns not_implemented.
 - Metrics struct (metrics.rs) defined and included in RunOutcome; currently populated with defaults (no timings yet).
 - Teardown (teardown.rs): TeardownPlan::execute removes the sandbox work directory; idempotent for that path; does not handle mounts/processes/cgroups.
-- Tests:
-  - daemon/runtime.rs includes async tests covering: successful echo, non-zero exit mapping to ExecFailed, timeout behavior, and spawn failure mapping; all assert sandbox dir removal.
+- Binaries: stubs exist for sandboxctl and sandboxd; daemon now has a functional socket server component available to wire.
 - Placeholders for future subsystems exist (ns.rs, policy.rs, cgroups.rs, rootfs.rs, entry/sandbox_init.rs, logging.rs), but no functional isolation/resource enforcement yet.
 
 NARRATIVE STATE
@@ -32,32 +25,32 @@ Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward strong isolation and observability. Maintain library-first API with daemon/CLI parity.
 
 Recent Progress
-- Implemented host-side run_once with timeouts and phase logging. Identified need for persistent sandbox mode allowing multiple commands across a stable context. Captured requirements and acceptance for persistent lifecycle.
+- Implemented framed UNIX socket transport and SocketClient. Achieved run_once parity between library and daemon paths; added invalid-request propagation tests. Socket cleanup on shutdown ensured.
 
 Key Promises vs Current Delivery
 - Deterministic sandbox lifecycle (ephemeral): run_once path implemented, phases logged, timeout supported, teardown guaranteed; cancellation not exposed; per-phase metrics absent.
-- Persistent sandbox lifecycle: Not implemented; API types exist but clients and runtime do not maintain persistent contexts.
+- Persistent sandbox lifecycle: Not implemented; API types exist but supervisor/runtime do not maintain persistent contexts.
 - Strict containment (namespaces, caps drop, seccomp, mounts): Not implemented; execution occurs on host namespaces.
 - Resource isolation (cgroups v2) with observable limits/events: Not implemented.
-- Orchestration API over UNIX socket with logs/metrics: Types and server stub exist; no transport handling; logs exist only via tracing.
-- Public Rust library API with parity: InProcessClient run_once functional; create/destroy/status unimplemented; SocketClient unimplemented.
-- CLI wrapper: Binaries present; behavior still pending.
+- Orchestration API over UNIX socket with logs/metrics: RunOnce implemented end-to-end; Status returns not-implemented; protocol uses length-prefixed framed JSON; logging via tracing only.
+- Public Rust library API parity: InProcessClient and SocketClient support run_once; create/destroy/status unimplemented.
+- CLI wrapper: Binaries present; wire-up pending.
 
-ACTIVE THREADS (evolved)
-- S1 — MVP Sandbox Lifecycle: Ephemeral run_once works. Expanded to include S1-P (Persistent Sandbox Mode): define Create/Exec/Status/Destroy behavior and acceptance; implement registry and sequential exec semantics; maintain idempotent teardown.
+ACTIVE THREADS
+- S1 — MVP Sandbox Lifecycle: Ephemeral run_once works. Pivoting to S1-P (Persistent Sandbox Mode): define Create/Exec/Status/Destroy behavior and acceptance; implement registry and sequential exec semantics; maintain idempotent teardown.
 - S2 — RootFS Template & Verification: rootfs.rs exists; verification/prep not yet implemented.
 - S3 — Namespaced Execution Context: ns.rs and entry/sandbox_init.rs exist; no unshare/pivot_root yet.
 - S4 — Policy Enforcement (Inside Namespace): policy.rs placeholder; no seccomp/caps logic yet.
 - S5 — Resource Control (cgroups v2): cgroups.rs placeholder; no enforcement/sampling yet.
-- S6 — Orchestration Layer & API: Shared request/response types defined; socket server skeleton exists; SocketClient transport unimplemented.
+- S6 — Orchestration Layer & API: Transport implemented for RunOnce with parity tests; next: Status and persistent actions; daemon/CLI wire-up.
 - S7 — Observability: Phase transitions logged via tracing; metrics defaulted; no structured per-sandbox logs.
-- S8 — Teardown & Wipe Invariants: Teardown invoked and errors propagated; limited to work dir removal.
+- S8 — Teardown & Wipe Invariants: Teardown invoked and errors propagated; work dir and socket file removal covered; mounts/processes/cgroups not yet addressed.
 - S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending.
-- S10 — Public Rust Library API: InProcessClient run_once works; other methods unimplemented; examples/tests absent.
+- S10 — Public Rust Library API: run_once via InProcess and Socket implemented; other methods unimplemented; examples/tests pending.
 
-ACCEPTANCE (System-Level; updated)
-- Ephemeral run_once: end-to-end success/failure/timeout mapping with clean teardown; CURRENT: satisfied for host exec path.
+ACCEPTANCE (System-Level)
+- Ephemeral run_once: end-to-end success/failure/timeout mapping with clean teardown across both clients; CURRENT: satisfied.
 - Persistent sandbox: Create returns sandbox_id and Ready; multiple Execs run sequentially in the same sandbox until Destroy; Status reflects phases; Destroy cleans up; CURRENT: not implemented.
 - Isolation/policy/resource limits: not implemented.
 - Rootfs integrity verification: not implemented.
-- API parity between library and socket: run_once via InProcess only; persistent lifecycle missing.
+- API parity between library and socket: run_once parity achieved; persistent lifecycle and Status pending.

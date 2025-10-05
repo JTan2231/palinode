@@ -37,3 +37,17 @@ Update (T+5): Introduce Persistent Sandbox Mode
 
 ---
 
+
+---
+Update (T+6)
+
+Progress
+- Ephemeral run_once path complete with timeouts, phase logging, teardown guarantees, and socket+library parity.
+
+Next Increments
+- Shift focus to S1-P: deliver persistent sandbox mode with sequential Exec and Status/Destroy semantics.
+- Add cancellation API for in-flight run_once/exec (optional for MVP but desirable) and per-phase timings in Metrics.
+
+
+---
+
