@@ -5,7 +5,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::api::{
-    ErrorResponse, ReasonCode, RunRequest, SandboxRequest, SandboxResponse, StatusRequest,
+    AckResponse, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
+    ReasonCode, RunRequest, SandboxRequest, SandboxResponse, StatusRequest,
 };
 use crate::daemon::runtime::RuntimeError;
 use crate::daemon::supervisor::{SandboxSupervisor, SupervisorError};
@@ -85,9 +86,13 @@ async fn handle_connection(
     let request: SandboxRequest = serde_json::from_slice(&request_bytes)?;
 
     let response = match request {
-        SandboxRequest::RunOnce(run_request) => handle_run_once(supervisor, run_request).await,
-        SandboxRequest::Status(status) => handle_status(status),
-        other => unsupported_action_response(&other),
+        SandboxRequest::RunOnce(run_request) => {
+            handle_run_once(supervisor.clone(), run_request).await
+        }
+        SandboxRequest::Create(create) => handle_create(supervisor.clone(), create).await,
+        SandboxRequest::Exec(exec) => handle_exec(supervisor.clone(), exec).await,
+        SandboxRequest::Destroy(destroy) => handle_destroy(supervisor.clone(), destroy).await,
+        SandboxRequest::Status(status) => handle_status(supervisor.clone(), status).await,
     };
 
     let response_bytes = serde_json::to_vec(&response)?;
@@ -105,20 +110,45 @@ async fn handle_run_once(
     }
 }
 
-fn handle_status(_request: StatusRequest) -> SandboxResponse {
-    SandboxResponse::Error(ErrorResponse {
-        sandbox_id: None,
-        reason: ReasonCode::Internal,
-        message: "status action is not implemented".to_string(),
-    })
+async fn handle_create(
+    supervisor: Arc<SandboxSupervisor>,
+    request: CreateSandboxRequest,
+) -> SandboxResponse {
+    match supervisor.create(request).await {
+        Ok(status) => SandboxResponse::Status(status),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
 }
 
-fn unsupported_action_response(request: &SandboxRequest) -> SandboxResponse {
-    SandboxResponse::Error(ErrorResponse {
-        sandbox_id: None,
-        reason: ReasonCode::Internal,
-        message: format!("unsupported action: {request:?}"),
-    })
+async fn handle_exec(
+    supervisor: Arc<SandboxSupervisor>,
+    request: ExecInSandboxRequest,
+) -> SandboxResponse {
+    match supervisor.exec_in_sandbox(request).await {
+        Ok(outcome) => SandboxResponse::Exec(outcome),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
+}
+
+async fn handle_destroy(
+    supervisor: Arc<SandboxSupervisor>,
+    request: DestroySandboxRequest,
+) -> SandboxResponse {
+    let sandbox_id = request.sandbox_id;
+    match supervisor.destroy(request).await {
+        Ok(()) => SandboxResponse::Ack(AckResponse { sandbox_id }),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
+}
+
+async fn handle_status(
+    supervisor: Arc<SandboxSupervisor>,
+    request: StatusRequest,
+) -> SandboxResponse {
+    match supervisor.status(request).await {
+        Ok(status) => SandboxResponse::Status(status),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
 }
 
 fn supervisor_error_to_response(err: SupervisorError) -> ErrorResponse {
@@ -148,6 +178,26 @@ fn runtime_error_to_error_response(err: RuntimeError) -> ErrorResponse {
             sandbox_id: None,
             reason: ReasonCode::Internal,
             message: teardown_err.to_string(),
+        },
+        RuntimeError::NotFound(id) => ErrorResponse {
+            sandbox_id: Some(id),
+            reason: ReasonCode::Internal,
+            message: format!("sandbox {id} not found"),
+        },
+        RuntimeError::ConcurrentExec(id) => ErrorResponse {
+            sandbox_id: Some(id),
+            reason: ReasonCode::Internal,
+            message: format!("sandbox {id} already running a command"),
+        },
+        RuntimeError::Destroyed(id) => ErrorResponse {
+            sandbox_id: Some(id),
+            reason: ReasonCode::Internal,
+            message: format!("sandbox {id} has been destroyed"),
+        },
+        RuntimeError::TtlExpired(id) => ErrorResponse {
+            sandbox_id: Some(id),
+            reason: ReasonCode::TtlExpired,
+            message: format!("sandbox {id} ttl expired"),
         },
     }
 }
@@ -179,6 +229,10 @@ async fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> PalinodeResult<
 mod tests {
     use super::*;
     use crate::api::client::{Client, InProcessClient, SocketClient};
+    use crate::api::{
+        CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, SandboxPhase,
+        StatusRequest,
+    };
     use crate::daemon::config::DaemonConfig;
     use std::io::ErrorKind;
 
@@ -303,6 +357,77 @@ mod tests {
             .await
             .expect_err("invalid request should fail");
         assert!(err.to_string().contains("run_once command is empty"));
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn persistent_lifecycle_via_socket_client() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor);
+        let server_task = spawn_server(server);
+
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let client = SocketClient::new(&config.socket_path);
+        let status = client
+            .create(CreateSandboxRequest {
+                image: "busybox:latest".into(),
+                limits: Default::default(),
+                ttl_secs: Some(30),
+                policy: Default::default(),
+            })
+            .await
+            .expect("create should succeed");
+
+        assert_eq!(status.phase, SandboxPhase::Ready);
+
+        let exec_outcome = client
+            .exec_in_sandbox(ExecInSandboxRequest {
+                sandbox_id: status.sandbox_id,
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "echo socket persistent".into(),
+                ],
+                environment: Vec::new(),
+                timeout_secs: Some(5),
+                cwd: None,
+            })
+            .await
+            .expect("exec should succeed");
+
+        assert_eq!(exec_outcome.exit_code, Some(0));
+
+        let status_after = client
+            .status(StatusRequest {
+                sandbox_id: status.sandbox_id,
+            })
+            .await
+            .expect("status should succeed");
+
+        assert_eq!(status_after.phase, SandboxPhase::Ready);
+        assert_eq!(status_after.recent_executions.len(), 1);
+
+        client
+            .destroy(DestroySandboxRequest {
+                sandbox_id: status.sandbox_id,
+                reason: Some("cleanup".into()),
+            })
+            .await
+            .expect("destroy should succeed");
 
         server_task.abort();
         let _ = server_task.await;

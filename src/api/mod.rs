@@ -30,6 +30,7 @@ pub struct PolicyHints {
 pub enum SandboxRequest {
     RunOnce(RunRequest),
     Create(CreateSandboxRequest),
+    Exec(ExecInSandboxRequest),
     Destroy(DestroySandboxRequest),
     Status(StatusRequest),
 }
@@ -67,6 +68,18 @@ pub struct DestroySandboxRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecInSandboxRequest {
+    pub sandbox_id: SandboxId,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub environment: Vec<(String, String)>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatusRequest {
     pub sandbox_id: SandboxId,
 }
@@ -75,6 +88,7 @@ pub struct StatusRequest {
 #[serde(rename_all = "snake_case", tag = "response")]
 pub enum SandboxResponse {
     RunOnce(RunOutcome),
+    Exec(RunOutcome),
     Ack(AckResponse),
     Status(StatusResponse),
     Error(ErrorResponse),
@@ -103,6 +117,8 @@ pub struct StatusResponse {
     pub ttl_remaining_secs: Option<u64>,
     pub age_secs: Option<u64>,
     pub last_exit: Option<RunOutcome>,
+    #[serde(default)]
+    pub recent_executions: Vec<RunOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -143,6 +159,11 @@ pub enum SandboxPhase {
     Running,
     Teardown,
     Finished,
+    Ready,
+    ExecRunning,
+    ExecTimedOut,
+    Destroying,
+    Destroyed,
     Unknown,
 }
 

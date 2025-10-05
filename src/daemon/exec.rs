@@ -59,6 +59,7 @@ impl Executor {
         &self,
         request: &RunRequest,
         sandbox_root: &Path,
+        cwd: Option<&Path>,
         timeout: Option<Duration>,
     ) -> Result<ExecutionResult, ExecError> {
         if request.command.is_empty() {
@@ -68,7 +69,8 @@ impl Executor {
         let (program, args) = request.command.split_first().unwrap();
         let mut command = Command::new(program);
         command.args(args);
-        command.current_dir(sandbox_root);
+        let working_dir = cwd.unwrap_or(sandbox_root);
+        command.current_dir(working_dir);
         command.stdin(Stdio::null());
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());

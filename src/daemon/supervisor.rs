@@ -3,7 +3,10 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::RwLock;
 
-use crate::api::{RunOutcome, RunRequest, SandboxId, SandboxPhase};
+use crate::api::{
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, RunOutcome, RunRequest,
+    SandboxId, SandboxPhase, StatusRequest, StatusResponse,
+};
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::runtime::{RuntimeError, SupervisorRuntime};
 use crate::util::result::PalinodeError;
@@ -48,6 +51,36 @@ impl SandboxSupervisor {
         let runtime = self.runtime.read().await;
         let outcome = runtime.execute(request).await?;
         Ok(outcome)
+    }
+
+    pub async fn create(
+        &self,
+        request: CreateSandboxRequest,
+    ) -> Result<StatusResponse, SupervisorError> {
+        let mut runtime = self.runtime.write().await;
+        let status = runtime.create(request).await?;
+        Ok(status)
+    }
+
+    pub async fn exec_in_sandbox(
+        &self,
+        request: ExecInSandboxRequest,
+    ) -> Result<RunOutcome, SupervisorError> {
+        let mut runtime = self.runtime.write().await;
+        let outcome = runtime.exec_in_sandbox(request).await?;
+        Ok(outcome)
+    }
+
+    pub async fn destroy(&self, request: DestroySandboxRequest) -> Result<(), SupervisorError> {
+        let mut runtime = self.runtime.write().await;
+        runtime.destroy(request).await?;
+        Ok(())
+    }
+
+    pub async fn status(&self, request: StatusRequest) -> Result<StatusResponse, SupervisorError> {
+        let runtime = self.runtime.read().await;
+        let status = runtime.status(request)?;
+        Ok(status)
     }
 }
 

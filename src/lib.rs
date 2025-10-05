@@ -12,7 +12,8 @@ pub mod util;
 
 pub use api::client::{Client, InProcessClient, SocketClient};
 pub use api::{
-    CreateSandboxRequest, DestroySandboxRequest, RunRequest, SandboxRequest, SandboxResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, RunRequest, SandboxRequest,
+    SandboxResponse,
 };
 pub use metrics::RuntimeMetrics;
 pub use util::result::{PalinodeError, PalinodeResult};

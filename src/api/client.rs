@@ -7,8 +7,8 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, RunOutcome, RunRequest, SandboxRequest,
-    SandboxResponse, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, RunOutcome, RunRequest,
+    SandboxRequest, SandboxResponse, StatusRequest, StatusResponse,
 };
 use crate::daemon::supervisor::SandboxSupervisor;
 use crate::util::result::{PalinodeError, PalinodeResult};
@@ -17,6 +17,7 @@ use crate::util::result::{PalinodeError, PalinodeResult};
 pub trait Client: Send + Sync {
     async fn run_once(&self, request: RunRequest) -> PalinodeResult<RunOutcome>;
     async fn create(&self, request: CreateSandboxRequest) -> PalinodeResult<StatusResponse>;
+    async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome>;
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()>;
     async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse>;
 }
@@ -81,6 +82,17 @@ impl Client for SocketClient {
         }
     }
 
+    async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome> {
+        let request = SandboxRequest::Exec(request);
+        match self.send_request(&request).await? {
+            SandboxResponse::Exec(outcome) => Ok(outcome),
+            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            other => Err(PalinodeError::Message(format!(
+                "unexpected response from daemon: {other:?}"
+            ))),
+        }
+    }
+
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()> {
         let request = SandboxRequest::Destroy(request);
         match self.send_request(&request).await? {
@@ -127,15 +139,27 @@ impl Client for InProcessClient {
         Ok(outcome)
     }
 
-    async fn create(&self, _request: CreateSandboxRequest) -> PalinodeResult<StatusResponse> {
-        Err(PalinodeError::not_implemented("in-process create"))
+    async fn create(&self, request: CreateSandboxRequest) -> PalinodeResult<StatusResponse> {
+        let _guard = self.state.lock().await;
+        let status = self.supervisor.create(request).await?;
+        Ok(status)
     }
 
-    async fn destroy(&self, _request: DestroySandboxRequest) -> PalinodeResult<()> {
-        Err(PalinodeError::not_implemented("in-process destroy"))
+    async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome> {
+        let _guard = self.state.lock().await;
+        let outcome = self.supervisor.exec_in_sandbox(request).await?;
+        Ok(outcome)
     }
 
-    async fn status(&self, _request: StatusRequest) -> PalinodeResult<StatusResponse> {
-        Err(PalinodeError::not_implemented("in-process status"))
+    async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()> {
+        let _guard = self.state.lock().await;
+        self.supervisor.destroy(request).await?;
+        Ok(())
+    }
+
+    async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse> {
+        let _guard = self.state.lock().await;
+        let status = self.supervisor.status(request).await?;
+        Ok(status)
     }
 }
