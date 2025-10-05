@@ -34,6 +34,7 @@ pub enum SandboxRequest {
     Exec(ExecInSandboxRequest),
     Destroy(DestroySandboxRequest),
     Status(StatusRequest),
+    ListSandboxes(ListSandboxesRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,6 +86,12 @@ pub struct StatusRequest {
     pub sandbox_id: SandboxId,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ListSandboxesRequest {
+    pub include_destroyed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "response")]
 pub enum SandboxResponse {
@@ -92,7 +99,14 @@ pub enum SandboxResponse {
     Exec(RunOutcome),
     Ack(AckResponse),
     Status(StatusResponse),
+    ListSandboxes(SandboxListResponse),
     Error(ErrorResponse),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct SandboxListResponse {
+    pub sandboxes: Vec<SandboxSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -124,6 +138,8 @@ pub struct StatusResponse {
     pub recent_executions: Vec<RunOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -131,6 +147,25 @@ pub struct ErrorResponse {
     pub sandbox_id: Option<SandboxId>,
     pub reason: ReasonCode,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct SandboxSummary {
+    pub sandbox_id: SandboxId,
+    pub phase: SandboxPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl_remaining_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_exit_reason: Option<ReasonCode>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

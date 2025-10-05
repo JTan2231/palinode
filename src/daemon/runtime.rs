@@ -1,13 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use thiserror::Error;
 use tokio::fs;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, PolicyHints, ReasonCode,
-    ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxPhase, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+    PolicyHints, ReasonCode, ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxPhase,
+    SandboxSummary, StatusRequest, StatusResponse,
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::exec::{ExecError, ExecutionResult, Executor};
@@ -17,6 +18,7 @@ use crate::metrics::{
 };
 use crate::teardown::TeardownPlan;
 use crate::util::{fs as fs_util, result::PalinodeError};
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 const RECENT_EXECUTION_LIMIT: usize = 5;
 
@@ -430,6 +432,21 @@ impl SupervisorRuntime {
         Ok(sandbox.status_response())
     }
 
+    pub fn list_sandboxes(&self, request: ListSandboxesRequest) -> Vec<SandboxSummary> {
+        let mut sandboxes: Vec<&PersistentSandbox> = self
+            .active
+            .values()
+            .filter(|sandbox| request.include_destroyed || !sandbox.destroyed)
+            .collect();
+
+        sandboxes.sort_by_key(|sandbox| sandbox.created_at_instant);
+
+        sandboxes
+            .into_iter()
+            .map(PersistentSandbox::summary)
+            .collect()
+    }
+
     fn sandbox_root_path(&self, sandbox_id: &SandboxId) -> PathBuf {
         self.config.work_dir.join(sandbox_id.to_string())
     }
@@ -551,7 +568,8 @@ struct PersistentSandbox {
     work_dir: PathBuf,
     metrics_path: PathBuf,
     log: Option<SandboxLog>,
-    created_at: Instant,
+    created_at_instant: Instant,
+    created_at_wall_time: SystemTime,
     ttl_secs: Option<u64>,
     phase: SandboxPhase,
     is_running: bool,
@@ -584,7 +602,8 @@ impl PersistentSandbox {
             work_dir,
             metrics_path,
             log,
-            created_at: Instant::now(),
+            created_at_instant: Instant::now(),
+            created_at_wall_time: SystemTime::now(),
             ttl_secs,
             phase: SandboxPhase::Ready,
             is_running: false,
@@ -719,18 +738,19 @@ impl PersistentSandbox {
                 .log
                 .as_ref()
                 .map(|log| log.path().display().to_string()),
+            created_at: self.created_at_string(),
         }
     }
 
     fn ttl_remaining_secs(&self) -> Option<u64> {
         self.ttl_secs.map(|ttl| {
-            let elapsed = self.created_at.elapsed().as_secs();
+            let elapsed = self.created_at_instant.elapsed().as_secs();
             ttl.saturating_sub(elapsed)
         })
     }
 
     fn age_secs(&self) -> Option<u64> {
-        Some(self.created_at.elapsed().as_secs())
+        Some(self.created_at_instant.elapsed().as_secs())
     }
 
     fn resolve_cwd(&self, cwd: Option<String>) -> Result<Option<PathBuf>, RuntimeError> {
@@ -748,6 +768,30 @@ impl PersistentSandbox {
         fs_util::assert_within(&self.work_dir, &path)
             .map_err(|_| RuntimeError::InvalidRequest("exec cwd escapes sandbox work dir"))?;
         Ok(Some(path))
+    }
+
+    fn created_at_string(&self) -> Option<String> {
+        let datetime: OffsetDateTime = OffsetDateTime::from(self.created_at_wall_time);
+        datetime.format(&Rfc3339).ok()
+    }
+
+    fn summary(&self) -> SandboxSummary {
+        SandboxSummary {
+            sandbox_id: self.id,
+            phase: self.phase,
+            created_at: self.created_at_string(),
+            age_secs: self.age_secs(),
+            ttl_remaining_secs: self.ttl_remaining_secs(),
+            descriptor: Some(self.image.clone()),
+            log_path: self
+                .log
+                .as_ref()
+                .map(|log| log.path().display().to_string()),
+            last_exit_reason: self
+                .recent_executions
+                .back()
+                .and_then(|outcome| outcome.reason),
+        }
     }
 }
 
@@ -1102,6 +1146,82 @@ mod tests {
             .await
             .expect("prometheus metrics should exist");
         assert!(prom_contents.contains("palinode_total_runs 1"));
+
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn list_sandboxes_returns_active_entries_in_creation_order() {
+        let (mut runtime, config) = setup_runtime().await;
+        let first = runtime
+            .create(CreateSandboxRequest {
+                image: "image:first".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("first sandbox should be created");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let second = runtime
+            .create(CreateSandboxRequest {
+                image: "image:second".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("second sandbox should be created");
+
+        let list = runtime.list_sandboxes(ListSandboxesRequest::default());
+        assert_eq!(list.len(), 2, "two sandboxes should be listed");
+        assert_eq!(list[0].sandbox_id, first.sandbox_id);
+        assert_eq!(list[1].sandbox_id, second.sandbox_id);
+        assert_eq!(
+            list[0].descriptor.as_deref(),
+            Some("image:first"),
+            "descriptor should default to image"
+        );
+
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn list_sandboxes_can_include_destroyed_entries() {
+        let (mut runtime, config) = setup_runtime().await;
+        let status = runtime
+            .create(CreateSandboxRequest {
+                image: "busybox:latest".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("sandbox should be created");
+
+        runtime
+            .destroy(DestroySandboxRequest {
+                sandbox_id: status.sandbox_id,
+                reason: None,
+            })
+            .await
+            .expect("destroy should succeed");
+
+        let list_default = runtime.list_sandboxes(ListSandboxesRequest::default());
+        assert!(
+            list_default.is_empty(),
+            "destroyed sandbox omitted by default"
+        );
+
+        let list_all = runtime.list_sandboxes(ListSandboxesRequest {
+            include_destroyed: true,
+        });
+        assert_eq!(
+            list_all.len(),
+            1,
+            "destroyed sandbox included when requested"
+        );
+        assert_eq!(list_all[0].phase, SandboxPhase::Destroyed);
 
         cleanup(&config).await;
     }

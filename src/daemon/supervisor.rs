@@ -4,8 +4,8 @@ use thiserror::Error;
 use tokio::sync::RwLock;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, RunOutcome, RunRequest,
-    SandboxId, SandboxPhase, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+    RunOutcome, RunRequest, SandboxId, SandboxPhase, SandboxSummary, StatusRequest, StatusResponse,
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::runtime::{RuntimeError, SupervisorRuntime};
@@ -81,6 +81,14 @@ impl SandboxSupervisor {
         let runtime = self.runtime.read().await;
         let status = runtime.status(request)?;
         Ok(status)
+    }
+
+    pub async fn list_sandboxes(
+        &self,
+        request: ListSandboxesRequest,
+    ) -> Result<Vec<SandboxSummary>, SupervisorError> {
+        let runtime = self.runtime.read().await;
+        Ok(runtime.list_sandboxes(request))
     }
 }
 

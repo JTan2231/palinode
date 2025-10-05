@@ -6,7 +6,8 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::api::{
     AckResponse, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
-    ReasonCode, RunRequest, SandboxRequest, SandboxResponse, StatusRequest,
+    ListSandboxesRequest, ReasonCode, RunRequest, SandboxListResponse, SandboxRequest,
+    SandboxResponse, StatusRequest,
 };
 use crate::daemon::runtime::RuntimeError;
 use crate::daemon::supervisor::{SandboxSupervisor, SupervisorError};
@@ -93,6 +94,7 @@ async fn handle_connection(
         SandboxRequest::Exec(exec) => handle_exec(supervisor.clone(), exec).await,
         SandboxRequest::Destroy(destroy) => handle_destroy(supervisor.clone(), destroy).await,
         SandboxRequest::Status(status) => handle_status(supervisor.clone(), status).await,
+        SandboxRequest::ListSandboxes(list) => handle_list(supervisor.clone(), list).await,
     };
 
     let response_bytes = serde_json::to_vec(&response)?;
@@ -147,6 +149,16 @@ async fn handle_status(
 ) -> SandboxResponse {
     match supervisor.status(request).await {
         Ok(status) => SandboxResponse::Status(status),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
+}
+
+async fn handle_list(
+    supervisor: Arc<SandboxSupervisor>,
+    request: ListSandboxesRequest,
+) -> SandboxResponse {
+    match supervisor.list_sandboxes(request).await {
+        Ok(sandboxes) => SandboxResponse::ListSandboxes(SandboxListResponse { sandboxes }),
         Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
     }
 }
@@ -230,8 +242,8 @@ mod tests {
     use super::*;
     use crate::api::client::{Client, InProcessClient, SocketClient};
     use crate::api::{
-        CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, SandboxPhase,
-        StatusRequest,
+        CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+        SandboxPhase, StatusRequest,
     };
     use crate::daemon::config::DaemonConfig;
     use std::io::ErrorKind;
@@ -440,6 +452,90 @@ mod tests {
             err.to_string().contains("sandbox"),
             "unexpected error message: {err}"
         );
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn list_sandboxes_parity_between_clients() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor.clone());
+        let server_task = spawn_server(server);
+
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let socket_client = SocketClient::new(&config.socket_path);
+        let inprocess_client = InProcessClient::new(supervisor);
+
+        let first = socket_client
+            .create(CreateSandboxRequest {
+                image: "image:first".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("socket create should succeed");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let second = socket_client
+            .create(CreateSandboxRequest {
+                image: "image:second".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("second socket create should succeed");
+
+        let socket_list = socket_client
+            .list_sandboxes(ListSandboxesRequest::default())
+            .await
+            .expect("socket list should succeed");
+        let inprocess_list = inprocess_client
+            .list_sandboxes(ListSandboxesRequest::default())
+            .await
+            .expect("in-process list should succeed");
+
+        assert_eq!(socket_list, inprocess_list, "list parity expected");
+        assert_eq!(socket_list.len(), 2, "both sandboxes should appear");
+        assert_eq!(socket_list[0].sandbox_id, first.sandbox_id);
+        assert_eq!(socket_list[1].sandbox_id, second.sandbox_id);
+
+        socket_client
+            .destroy(DestroySandboxRequest {
+                sandbox_id: first.sandbox_id,
+                reason: Some("cleanup".into()),
+            })
+            .await
+            .expect("destroy should succeed");
+
+        let active_only = socket_client
+            .list_sandboxes(ListSandboxesRequest::default())
+            .await
+            .expect("list after destroy should succeed");
+        assert_eq!(active_only.len(), 1);
+        assert_eq!(active_only[0].sandbox_id, second.sandbox_id);
+
+        let include_destroyed = socket_client
+            .list_sandboxes(ListSandboxesRequest {
+                include_destroyed: true,
+            })
+            .await
+            .expect("list with destroyed should succeed");
+        assert_eq!(include_destroyed.len(), 2);
+        assert_eq!(include_destroyed[0].phase, SandboxPhase::Destroyed);
 
         server_task.abort();
         let _ = server_task.await;

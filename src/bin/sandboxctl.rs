@@ -4,8 +4,9 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use palinode::api::client::{Client, InProcessClient, SocketClient};
 use palinode::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ResourceLimits, RunOutcome,
-    RunRequest, SandboxId, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+    ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxSummary, StatusRequest,
+    StatusResponse,
 };
 use palinode::daemon::config::DaemonConfig;
 use palinode::daemon::SandboxSupervisor;
@@ -39,6 +40,8 @@ enum Command {
     Status(StatusArgs),
     #[command(name = "destroy", about = "Destroy a sandbox")]
     Destroy(DestroyArgs),
+    #[command(name = "list", about = "List active sandboxes")]
+    List(ListArgs),
 }
 
 #[derive(Args, Clone, Default)]
@@ -134,6 +137,21 @@ struct DestroyArgs {
     reason: Option<String>,
 }
 
+#[derive(Args, Clone, Default)]
+struct ListArgs {
+    /// Include destroyed sandboxes in the output.
+    #[arg(long = "all")]
+    all: bool,
+
+    /// Emit output in JSON format.
+    #[arg(long = "json")]
+    json: bool,
+
+    /// Print only sandbox identifiers.
+    #[arg(short = 'q', long = "quiet")]
+    quiet: bool,
+}
+
 #[tokio::main]
 async fn main() {
     logging::init_logging();
@@ -154,6 +172,7 @@ async fn run(cli: Cli) -> PalinodeResult<()> {
         Command::Exec(args) => handle_exec(&client, args).await?,
         Command::Status(args) => handle_status(&client, args).await?,
         Command::Destroy(args) => handle_destroy(&client, args).await?,
+        Command::List(args) => handle_list(&client, args).await?,
     }
 
     Ok(())
@@ -237,6 +256,68 @@ async fn handle_destroy(client: &Arc<dyn Client>, args: DestroyArgs) -> Palinode
         .await?;
     println!("sandbox {} destroyed", args.sandbox);
     Ok(())
+}
+
+async fn handle_list(client: &Arc<dyn Client>, args: ListArgs) -> PalinodeResult<()> {
+    if args.json && args.quiet {
+        return Err(PalinodeError::Message(
+            "--json and --quiet are mutually exclusive".into(),
+        ));
+    }
+
+    let request = ListSandboxesRequest {
+        include_destroyed: args.all,
+    };
+    let sandboxes = client.list_sandboxes(request).await?;
+
+    if args.json {
+        let json = serde_json::to_string_pretty(&sandboxes)?;
+        println!("{}", json);
+        return Ok(());
+    }
+
+    if args.quiet {
+        for summary in sandboxes {
+            println!("{}", summary.sandbox_id);
+        }
+        return Ok(());
+    }
+
+    print_sandbox_table(&sandboxes);
+    Ok(())
+}
+
+fn print_sandbox_table(sandboxes: &[SandboxSummary]) {
+    println!("{:<37} {:<14} {:<8} {}", "ID", "PHASE", "AGE", "DESC");
+    for summary in sandboxes {
+        let id = summary.sandbox_id.to_string();
+        let phase = format!("{:?}", summary.phase);
+        let age = format_age(summary.age_secs);
+        let desc = summary
+            .descriptor
+            .as_deref()
+            .unwrap_or_else(|| summary.log_path.as_deref().unwrap_or("--"));
+        println!("{:<37} {:<14} {:<8} {}", id, phase, age, desc);
+    }
+}
+
+fn format_age(age_secs: Option<u64>) -> String {
+    let Some(mut secs) = age_secs else {
+        return "--".into();
+    };
+
+    let hours = secs / 3600;
+    secs %= 3600;
+    let minutes = secs / 60;
+    let seconds = secs % 60;
+
+    if hours > 0 {
+        format!("{}h{:02}m", hours, minutes)
+    } else if minutes > 0 {
+        format!("{}m{:02}s", minutes, seconds)
+    } else {
+        format!("{}s", seconds)
+    }
 }
 
 fn parse_env_pairs(vars: &[String]) -> PalinodeResult<Vec<(String, String)>> {

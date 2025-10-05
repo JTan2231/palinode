@@ -7,8 +7,9 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, RunOutcome, RunRequest,
-    SandboxRequest, SandboxResponse, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+    RunOutcome, RunRequest, SandboxListResponse, SandboxRequest, SandboxResponse, SandboxSummary,
+    StatusRequest, StatusResponse,
 };
 use crate::daemon::supervisor::SandboxSupervisor;
 use crate::util::result::{PalinodeError, PalinodeResult};
@@ -20,6 +21,14 @@ pub trait Client: Send + Sync {
     async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome>;
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()>;
     async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse>;
+    async fn list_sandboxes(
+        &self,
+        request: ListSandboxesRequest,
+    ) -> PalinodeResult<Vec<SandboxSummary>>;
+
+    async fn list_all_sandboxes(&self) -> PalinodeResult<Vec<SandboxSummary>> {
+        self.list_sandboxes(ListSandboxesRequest::default()).await
+    }
 }
 
 /// Simple socket-backed client that will eventually issue JSON messages to the daemon.
@@ -114,6 +123,20 @@ impl Client for SocketClient {
             ))),
         }
     }
+
+    async fn list_sandboxes(
+        &self,
+        request: ListSandboxesRequest,
+    ) -> PalinodeResult<Vec<SandboxSummary>> {
+        let request = SandboxRequest::ListSandboxes(request);
+        match self.send_request(&request).await? {
+            SandboxResponse::ListSandboxes(SandboxListResponse { sandboxes }) => Ok(sandboxes),
+            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            other => Err(PalinodeError::Message(format!(
+                "unexpected response from daemon: {other:?}"
+            ))),
+        }
+    }
 }
 
 /// In-process client that bypasses the socket and directly interacts with the supervisor.
@@ -161,5 +184,14 @@ impl Client for InProcessClient {
         let _guard = self.state.lock().await;
         let status = self.supervisor.status(request).await?;
         Ok(status)
+    }
+
+    async fn list_sandboxes(
+        &self,
+        request: ListSandboxesRequest,
+    ) -> PalinodeResult<Vec<SandboxSummary>> {
+        let _guard = self.state.lock().await;
+        let sandboxes = self.supervisor.list_sandboxes(request).await?;
+        Ok(sandboxes)
     }
 }
