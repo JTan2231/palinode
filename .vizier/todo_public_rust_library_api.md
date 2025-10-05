@@ -57,3 +57,12 @@ Acceptance: examples compile; doc tests for run_once and create/exec pass.
 
 ---
 
+---
+Update (T+10): Library trait and clients support run_once and persistent lifecycle. Next: list_sandboxes() with parity across InProcessClient and SocketClient. Add rustdoc examples, stabilize error taxonomy (Gone vs NotFound vs Conflict vs TtlExpired), and ensure log_path/recent_executions are documented.
+Acceptance:
+- New method list_sandboxes() returns summaries with ordering guarantee.
+- Rustdoc examples compile (doctests) for run_once, create/exec/status/destroy, and list.
+- Error enum variants and ReasonCode documented with mapping table.
+
+---
+

@@ -89,3 +89,14 @@ Acceptance: manual E2E via CLI for run-once; automated tests cover transport par
 
 ---
 
+---
+Update (T+10): Routing complete for RunOnce and persistent lifecycle. Next focus: ListSandboxes RPC.
+Acceptance (expanded):
+- ListSandboxes over UNIX socket returns stable, paginated list of sandbox summaries (id, phase, created_at, descriptor), with snapshot semantics (no partials).
+- Error mapping includes versioning note; add protocol/version banner in initial handshake or as a Status field.
+CLI:
+- Add `sandboxctl list` consuming the RPC; default sort by created_at desc; support `--all` vs `--active` filters.
+Anchors: src/api/socket.rs, src/bin/sandboxctl.rs, src/daemon/runtime.rs (registry exposure).
+
+---
+

@@ -46,3 +46,25 @@ Immediate Next Increments (Product-Level)
 
 ---
 
+---
+Update (T+10): Initial delivery complete across runtime, clients, socket, and CLI.
+- Destroy semantics clarified: repeat destroy now yields Reason: Gone (no longer silently idempotent). Update acceptance to match.
+- Status includes recent_executions and optional log_path.
+- Next increments:
+  1) TTL expiry: define sandbox-level TTL and surface TtlExpired consistently in Status/Exec/Destroy with tests.
+  2) Cancellation: expose a cancel current exec API/command; status transitions must reflect cancellation reason distinctly from timeout.
+  3) Inventory: integrate with ListSandboxes to make persistent contexts discoverable from outside their IDs (see S6/S10 threads).
+  4) Error ergonomics: refine error taxonomy/messages for Conflict vs Gone vs NotFound.
+Acceptance Criteria (amended)
+- Destroy: first Destroy performs teardown; repeated Destroy returns Gone.
+- Status: includes recent executions and log_path when available.
+
+Anchors (confirm):
+- src/daemon/runtime.rs (registry, phases, history)
+- src/api/socket.rs (routing and error mapping)
+- src/api/client.rs (trait + clients)
+- src/logging.rs, src/metrics.rs (observability)
+- src/bin/sandboxctl.rs (CLI parity)
+
+---
+

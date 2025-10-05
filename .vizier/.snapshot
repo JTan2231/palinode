@@ -1,9 +1,9 @@
-SNAPSHOT — palinode (time T+10)
+SNAPSHOT — palinode (time T+11)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
-  - api/mod.rs: Request/Response types for RunOnce and persistent lifecycle (Create/Exec/Status/Destroy). ReasonCode includes Gone and TtlExpired. RunOutcome and StatusResponse now carry optional log_path; StatusResponse includes recent_executions history.
-  - lib.rs re-exports clients and API; example added: examples/run_once.rs demonstrates in-process usage.
+  - api/mod.rs: Request/Response types for RunOnce and persistent lifecycle (Create/Exec/Status/Destroy). ReasonCode includes Gone and TtlExpired. RunOutcome and StatusResponse carry optional log_path; StatusResponse includes recent_executions history.
+  - lib.rs re-exports clients and API; example: examples/run_once.rs demonstrates in-process usage.
   - Clients:
     • InProcessClient implements run_once and persistent lifecycle (create/exec_in_sandbox/status/destroy) against the supervisor runtime.
     • SocketClient implements run_once and persistent lifecycle over UNIX socket with framed JSON.
@@ -12,7 +12,7 @@ CODE STATE
 - Supervisor & runtime behavior:
   - daemon/runtime.rs: Registry of active sandboxes supports Create (returns Ready), sequential Exec with optional cwd and timeout, Status with recent execution history, and Destroy.
     • Phase transitions are logged; run_once path preserved.
-    • Destroy: first call transitions to Destroying→Destroyed and removes work dir; repeat destroy now returns error (Reason: Gone), no longer silently idempotent.
+    • Destroy: first call transitions to Destroying→Destroyed and removes work dir; repeat destroy returns error (Reason: Gone), no longer silently idempotent.
   - daemon/exec.rs: host execution with env, per-exec cwd, concurrent stdout/stderr capture, timeout handling (kill on timeout), and outcome mapping.
   - daemon/config.rs: prepares state/log/work dirs and socket path.
 - Observability:
@@ -27,22 +27,21 @@ NARRATIVE STATE
 Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward stronger isolation and inventory/observability. Maintain library-first API with daemon/CLI parity.
 
-Recent Progress (since T+9)
-- Implemented persistent sandbox lifecycle end-to-end across runtime, library clients, and socket server; CLI wired for create/exec/status/destroy.
-- Added per-sandbox JSONL logging and surfaced log_path in outcomes/status; basic runtime metrics recorded and printed by CLI.
-- Clarified destroy semantics: repeat destroy returns Gone instead of silent idempotency.
+Recent Progress (since T+10)
+- Consolidated destroy semantics across docs and tasks: repeated destroy yields Gone.
+- Clarified next increments: TTL expiry behavior surfaced consistently; cancellation affordance; inventory via ListSandboxes; error taxonomy ergonomics.
 
 Key Promises vs Current Delivery
 - Ephemeral run_once: Implemented end-to-end with timeout, phase logging, metrics, and teardown. PROMISE MET.
 - Persistent sandbox lifecycle: Implemented (Create, sequential Exec, Status with history, Destroy). Repeat destroy returns Gone. PROMISE LARGELY MET; follow-ups: TTL expiry behavior consistency, cancellation exposure, and inventory visibility.
-- Operator observability/inventory: Per-sandbox logs and timings present. ListSandboxes inventory not yet implemented.
-- Orchestration API over UNIX socket: RunOnce and persistent actions implemented with structured errors. ListSandboxes still planned.
+- Operator observability/inventory: Per-sandbox logs and timings present. ListSandboxes inventory not yet implemented; CLI list planned.
+- Orchestration API over UNIX socket: RunOnce and persistent actions implemented with structured errors. ListSandboxes planned; consider protocol/version banner.
 - Public Rust Library API parity: run_once and persistent actions available in both clients. Listing API pending.
 - CLI wrapper: Commands for run-once/create/exec/status/destroy implemented. `list` not yet available.
 
 ACTIVE THREADS
 - S1 — MVP Sandbox Lifecycle: Ephemeral run_once COMPLETE at T+7; informs S1-P and observability work.
-- S1-P — Persistent Sandbox Mode: INITIAL DELIVERY COMPLETE at T+10 (Create/Exec/Status/Destroy with sequential exec, history, and CLI/socket parity). Remaining: TTL expiry surface and tests; cancellation API; ergonomic errors/messages; integrate with ListSandboxes registry view. Priority: Medium-High until inventory lands.
+- S1-P — Persistent Sandbox Mode: INITIAL DELIVERY COMPLETE (Create/Exec/Status/Destroy with sequential exec, history, and CLI/socket parity). Remaining: TTL expiry surface and tests; cancellation API; ergonomic errors/messages; integrate with ListSandboxes registry view. Priority: Medium-High until inventory lands.
 - S6 — Orchestration Layer & API: Transport and routing complete for RunOnce and persistent actions; next: ListSandboxes RPC with stable ordering and snapshot semantics; protocol/versioning note in rustdoc; CLI list to consume it.
 - S7 — Observability: Per-sandbox JSONL logs and basic timings shipped; next: enrich metrics (per-phase timings, counters) and surface locations via CLI help; consider Prometheus exposition if already writing metrics files.
 - S9 — Scheduler/SDK Integration: Client trait expanded; examples added; next: stabilize error taxonomy and add list_sandboxes().

@@ -73,3 +73,7 @@ Next:
 
 ---
 
+Note (T+10): See todo_orchestration_api_and_daemon.md for up-to-date acceptance and next steps. This file is a pointer to avoid divergence.
+
+---
+

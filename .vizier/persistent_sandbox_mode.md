@@ -67,3 +67,7 @@ Remaining scope:
 
 ---
 
+Note (T+10): This document mirrors S1-P canonical plan. Delivery complete for Create/Exec/Status/Destroy with updated Destroy semantics (repeat returns Gone). Remaining: TTL expiry, cancellation API, inventory listing. See todo_persistent_sandbox_mode.md for authoritative checklist.
+
+---
+

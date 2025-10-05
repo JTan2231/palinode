@@ -56,3 +56,7 @@ Next:
 
 ---
 
+Note (T+10): Canonical plan lives in todo_public_rust_library_api.md. This file is a pointer.
+
+---
+

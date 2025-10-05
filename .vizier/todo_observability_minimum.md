@@ -55,3 +55,14 @@ Update (T+9): Treat ListSandboxes as part of the minimum operator observability.
 
 ---
 
+---
+Update (T+10): Per-sandbox JSONL logs and basic metrics landed. CLI surfaces log_path and timings.
+Next:
+- Expand metrics to include per-phase counters and durations; consider Prometheus exposition behind a feature.
+- Document log file layout and retention policy; expose log directory via CLI help.
+Acceptance:
+- Metrics summary includes exec count, failures, timeouts; logs rollover strategy defined.
+Anchors: src/logging.rs, src/metrics.rs, sandboxctl output.
+
+---
+

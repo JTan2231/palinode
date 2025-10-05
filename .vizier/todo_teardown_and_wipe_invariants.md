@@ -60,3 +60,11 @@ Acceptance: tests confirm work dir is gone post-run and repeated teardown is a n
 
 ---
 
+---
+Update (T+10): Teardown removes sandbox work directory; mounts/cgroups/process cleanup still pending.
+Next:
+- Define wipe invariants covering process tree termination, namespace unmounts, cgroup release, and file cleanup ordering.
+- Acceptance: after Destroy (or TTL expiry), Status returns Gone; no leaked processes or mounts; repeated Destroy yields Gone consistently across transports.
+
+---
+
