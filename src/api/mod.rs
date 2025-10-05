@@ -1,0 +1,175 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub mod client;
+pub mod socket;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(transparent)]
+pub struct SandboxId(Uuid);
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ResourceLimits {
+    pub cpu_cores: Option<f32>,
+    pub memory_bytes: Option<u64>,
+    pub pids_max: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PolicyHints {
+    pub allow_network: bool,
+    pub privileged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "action")]
+pub enum SandboxRequest {
+    RunOnce(RunRequest),
+    Create(CreateSandboxRequest),
+    Destroy(DestroySandboxRequest),
+    Status(StatusRequest),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunRequest {
+    pub image: String,
+    pub command: Vec<String>,
+    #[serde(default)]
+    pub environment: Vec<(String, String)>,
+    #[serde(default)]
+    pub limits: ResourceLimits,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub policy: PolicyHints,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateSandboxRequest {
+    pub image: String,
+    #[serde(default)]
+    pub limits: ResourceLimits,
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub policy: PolicyHints,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DestroySandboxRequest {
+    pub sandbox_id: SandboxId,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusRequest {
+    pub sandbox_id: SandboxId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "response")]
+pub enum SandboxResponse {
+    RunOnce(RunOutcome),
+    Ack(AckResponse),
+    Status(StatusResponse),
+    Error(ErrorResponse),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AckResponse {
+    pub sandbox_id: SandboxId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RunOutcome {
+    pub sandbox_id: SandboxId,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub reason: Option<ReasonCode>,
+    #[serde(default)]
+    pub metrics: crate::metrics::RuntimeMetrics,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StatusResponse {
+    pub sandbox_id: SandboxId,
+    pub phase: SandboxPhase,
+    pub ttl_remaining_secs: Option<u64>,
+    pub age_secs: Option<u64>,
+    pub last_exit: Option<RunOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ErrorResponse {
+    pub sandbox_id: Option<SandboxId>,
+    pub reason: ReasonCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReasonCode {
+    ImageVerifyFailed,
+    RootfsPrepareFailed,
+    NamespaceSetupFailed,
+    PolicyEnforcementFailed,
+    ExecFailed,
+    Timeout,
+    Cancelled,
+    TtlExpired,
+    OomKilled,
+    PidsLimitExceeded,
+    IoError,
+    Internal,
+}
+
+impl Default for ReasonCode {
+    fn default() -> Self {
+        ReasonCode::Internal
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxPhase {
+    Preparing,
+    Launching,
+    Running,
+    Teardown,
+    Finished,
+    Unknown,
+}
+
+impl Default for SandboxPhase {
+    fn default() -> Self {
+        SandboxPhase::Unknown
+    }
+}
+
+impl SandboxId {
+    pub fn new() -> Self {
+        SandboxId(Uuid::new_v4())
+    }
+
+    pub fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+}
+
+impl Default for SandboxId {
+    fn default() -> Self {
+        SandboxId::new()
+    }
+}
+
+impl fmt::Display for SandboxId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
