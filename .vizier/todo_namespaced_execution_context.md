@@ -1,0 +1,17 @@
+Thread: S3 — Namespaced Execution Context (depends on SNAPSHOT time T)
+
+Goal
+Launch the workload in isolated user, pid, mount, ipc, uts, and (by default) network-less namespaces, pivoting into the prepared rootfs with a proper PID 1 launcher.
+
+Product-Level Acceptance Criteria
+- Supervisor spawns a child with unshare(CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWIPC|CLONE_NEWUTS|CLONE_NEWNET) and maps the calling user to root inside the namespace.
+- Within the mount namespace, performs mount --make-rprivate /, pivot_root into the prepared rootfs, mounts a fresh /proc, and ensures /sys not mounted.
+- PID 1 is a small launcher (sandbox_init) that sets up policy (see S4) and then execs the requested command.
+- Default network: loopback down or absent; no outbound connectivity.
+
+Pointer-Level Anchors
+- Modules: src/ns.rs (namespace orchestration), src/entry/sandbox_init.rs (minimal PID 1 inside sandbox).
+- Binary/entry for the in-sandbox init embedded or placed into the rootfs during prepare step.
+
+Acceptance Notes
+- ps from inside shows only sandbox processes; from host, processes are contained and labeled by cgroup.
