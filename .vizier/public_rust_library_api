@@ -12,3 +12,15 @@ Acceptance:
 
 ---
 
+
+---
+T+14 — Align with ListSandboxes semantics and destroy behavior
+
+- list_sandboxes() returns Vec<SandboxSummary> ordered by created_at ascending; response is a snapshot view consistent with Status.
+- Include fields: sandbox_id, phase, created_at, and optional descriptor. Leave retention policy open; MVP excludes Destroyed by default.
+- Rustdoc examples: demonstrate repeat Destroy → ReasonCode::Gone; show list after Create and after Destroy (gone from list).
+- Parity acceptance unchanged: both clients return identical results and ordering; doc tests cover example flows.
+
+
+---
+

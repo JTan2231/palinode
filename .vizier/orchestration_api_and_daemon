@@ -22,3 +22,20 @@ Notes:
 
 ---
 
+
+---
+T+14 — Lock ListSandboxes semantics and CLI consumption
+
+Scope refinement
+- Implement ListSandboxes RPC with snapshot semantics under registry read lock; stable ordering by created_at ascending; returns empty list when none exist.
+- Ensure error mapping aligns with other actions; no special cases for empty inventory.
+- Expose via CLI: `sandboxctl list` consumes the RPC and prints a concise table (id, phase, created_at, descriptor when present).
+
+Acceptance
+- Daemon responds to ListSandboxes consistently under concurrent Create/Exec/Destroy without partial/duplicated entries.
+- CLI and both clients (Socket/InProcess) return identical sets and ordering for the same state.
+- Wire protocol docs mention the new RPC and versioning note remains accurate.
+
+
+---
+

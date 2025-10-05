@@ -1,4 +1,4 @@
-SNAPSHOT — palinode (time T+13)
+SNAPSHOT — palinode (time T+14)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
@@ -28,9 +28,9 @@ NARRATIVE STATE
 Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward stronger isolation and inventory/observability. Maintain library-first API with daemon/CLI parity.
 
-Recent Progress (since T+12)
-- Reconfirmed Destroy semantics (repeat → Gone) are implemented consistently across runtime, API, and CLI output.
-- Tightened ListSandboxes acceptance: stable ordering by created_at, true snapshot of registry under read lock, and empty-list behavior when no sandboxes exist.
+Recent Progress (since T+13)
+- Reaffirmed Destroy semantics (repeat → Gone) across runtime, API, and CLI copy.
+- Locked ListSandboxes product semantics: stable ordering by created_at, snapshot view under registry read lock, empty-list behavior. CLI `list` will consume this RPC.
 
 Key Promises vs Current Delivery
 - Ephemeral run_once: Implemented end-to-end with timeout, phase logging, metrics, and teardown. PROMISE MET.

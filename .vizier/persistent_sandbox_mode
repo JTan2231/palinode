@@ -13,3 +13,29 @@ Acceptance:
 
 ---
 
+
+---
+T+14 update — Inventory is the next visible increment; destroy semantics reaffirmed
+
+State
+- Create/Exec/Status/Destroy are delivered with sequential Exec, history in Status, and repeat Destroy → ReasonCode::Gone. TTL and cancellation remain open.
+
+Next (Product-level)
+- Add ListSandboxes as part of this lifecycle’s operator affordance.
+  Acceptance:
+  - Library and socket expose ListSandboxes returning ordered summaries (id, phase, created_at, short descriptor when available).
+  - Ordering stable by created_at; view is a consistent snapshot that does not block Exec/Destroy.
+  - Empty registry → empty list (no error). Destroyed sandboxes are excluded by default.
+  - CLI: `sandboxctl list` mirrors the library, defaulting to a concise table; flags `--all` and `--quiet` may exist later but are not required for MVP.
+  - Parity: InProcessClient and SocketClient return the same items and order under identical state.
+
+Still Open (kept visible in this thread to avoid forking work):
+- TTL enforcement and consistent surfacing of TtlExpired across runtime/socket/clients/CLI.
+- Cancellation API for in-flight Exec with observable Cancelled outcome and logs.
+
+Cross-links
+- Depends on S6 — Orchestration Layer & API for the socket RPC and routing, and S10 — Public Rust Library API for trait parity.
+
+
+---
+
