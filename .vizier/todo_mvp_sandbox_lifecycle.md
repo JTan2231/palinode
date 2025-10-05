@@ -78,3 +78,13 @@ Follow-on
 
 ---
 
+
+---
+Status update (T+8): COMPLETE. Ephemeral run_once path meets acceptance:
+- RunOnce parity via InProcessClient and SocketClient over framed JSON UNIX socket.
+- Deterministic phases (Preparing → Launching → Running → Teardown → Finished) with timeout mapping and idempotent teardown.
+- Tests cover parity and invalid-request propagation.
+Follow-up: Fold learnings into S1-P (Persistent Sandbox Mode) for Create/Exec/Status/Destroy lifecycle.
+
+---
+

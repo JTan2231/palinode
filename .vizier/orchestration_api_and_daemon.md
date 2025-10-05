@@ -30,3 +30,13 @@ Next Increments
 
 ---
 
+
+---
+Next steps (T+8):
+- Socket server: implement handlers for Create, Exec, Status, Destroy; keep length-prefixed framed JSON protocol; propagate structured errors.
+- Daemon binary (sandboxd): wire config + socket server startup/shutdown; ensure socket path cleanup on SIGINT/SIGTERM.
+- CLI (sandboxctl): add thin commands for run-once and status to exercise daemon.
+Acceptance: manual E2E via CLI for run-once; automated tests cover transport parity for persistent actions.
+
+---
+

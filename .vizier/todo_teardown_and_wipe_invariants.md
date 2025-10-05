@@ -51,3 +51,12 @@ Next Increments
 
 ---
 
+
+---
+T+8 expansion:
+- State: continue guaranteeing work dir removal; document idempotency.
+- Future-proof: define invariants for mounts, cgroups, processes once added; add audit helper scaffold that lists residual resources for debugging.
+Acceptance: tests confirm work dir is gone post-run and repeated teardown is a no-op.
+
+---
+

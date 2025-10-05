@@ -14,3 +14,13 @@ Next Increments
 
 ---
 
+
+---
+T+8: Close parity gaps.
+- Implement Create/Exec/Status/Destroy in InProcessClient and SocketClient.
+- Add rustdoc with protocol/versioning notes and examples for both clients.
+- Define stable error taxonomy (NotFound, Gone, Timeout, ExecFailed) already used over socket.
+Acceptance: examples compile; doc tests for run_once and create/exec pass.
+
+---
+

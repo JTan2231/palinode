@@ -36,3 +36,13 @@ Next Increments
 
 ---
 
+
+---
+T+8 plan: Minimum viable observability.
+- Per-sandbox JSONL log under state/log dir capturing phases, pid, timings, exit_code, reason.
+- Metrics: populate start/end timestamps and durations in RunOutcome; expose counters for successes/failures/timeouts.
+- Surface log path in responses for discoverability.
+Acceptance: logs present for run_once; fields validated in tests; Metrics non-defaulted in success/timeout paths.
+
+---
+
