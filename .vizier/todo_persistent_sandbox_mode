@@ -23,3 +23,24 @@ Anchors: src/daemon/runtime.rs (registry, TTL), src/api/mod.rs (ReasonCode::TtlE
 
 ---
 
+
+---
+T+12 focus — Inventory first, TTL/cancellation next
+
+Priorities
+1) ListSandboxes inventory: deliver end-to-end (runtime exposure → socket RPC → clients → `sandboxctl list`).
+2) TTL enforcement and surfacing: consistent ReasonCode::TtlExpired across runtime/socket/clients; CLI messaging.
+3) Cancellation API for in-flight Exec: explicit Cancelled outcome distinct from Timeout.
+
+Acceptance (Inventory)
+- Stable ordering (created_at desc); summaries: id, phase, created_at, optional descriptor.
+- Default `list` excludes Destroyed; `--all` may include if retained by runtime.
+- Parity across InProcess/Socket clients and CLI output.
+
+Notes
+- Destroy semantics confirmed: repeat → Gone; snapshot/CLI both reflect.
+- Ensure List phases match Status for any id at the same instant.
+
+
+---
+

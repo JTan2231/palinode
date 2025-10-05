@@ -15,3 +15,14 @@ Anchors: src/api/client.rs (trait + impls), src/api/mod.rs (types), examples/per
 
 ---
 
+
+---
+T+12 additions — Examples and parity guardrails
+
+- Add examples/persistent.rs showing create → exec → status(history) → destroy and `list` usage.
+- Trait docs: document sequential Exec and Destroy repeat→Gone; clarify difference between Timeout and Cancelled (post-cancellation work).
+- Add parity test: InProcessClient vs SocketClient produce identical ListSandboxes ordering and contents.
+
+
+---
+

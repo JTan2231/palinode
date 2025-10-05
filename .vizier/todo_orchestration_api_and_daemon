@@ -17,3 +17,14 @@ Anchors: src/api/socket.rs, src/bin/sandboxctl.rs, src/daemon/runtime.rs (regist
 
 ---
 
+
+---
+T+12 adjustments — Inventory RPC snapshot semantics; error hygiene
+
+- Define snapshot point for ListSandboxes: request captures registry under read lock; response is internally consistent with no duplicates.
+- Error mapping checklist: NotFound (unknown id), Gone (destroyed), ConcurrentExec (busy), TtlExpired (on create/exec where applicable); unify CLI messages.
+- Socket banner: expose protocol_version in Status response for `sandboxctl status --verbose` (optional for MVP, document in rustdoc).
+
+
+---
+
