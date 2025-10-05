@@ -6,10 +6,9 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::api::{
     AckResponse, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
-    ListSandboxesRequest, ReasonCode, RunRequest, SandboxListResponse, SandboxRequest,
-    SandboxResponse, StatusRequest,
+    ListSandboxesRequest, RunRequest, SandboxListResponse, SandboxRequest, SandboxResponse,
+    StatusRequest,
 };
-use crate::daemon::runtime::RuntimeError;
 use crate::daemon::supervisor::{SandboxSupervisor, SupervisorError};
 use crate::util::result::{PalinodeError, PalinodeResult};
 
@@ -165,52 +164,7 @@ async fn handle_list(
 
 fn supervisor_error_to_response(err: SupervisorError) -> ErrorResponse {
     match err {
-        SupervisorError::Runtime(runtime_err) => runtime_error_to_error_response(runtime_err),
-    }
-}
-
-fn runtime_error_to_error_response(err: RuntimeError) -> ErrorResponse {
-    match err {
-        RuntimeError::InvalidRequest(msg) => ErrorResponse {
-            sandbox_id: None,
-            reason: ReasonCode::PolicyEnforcementFailed,
-            message: msg.to_string(),
-        },
-        RuntimeError::Execution(exec_err) => ErrorResponse {
-            sandbox_id: None,
-            reason: ReasonCode::Internal,
-            message: exec_err.to_string(),
-        },
-        RuntimeError::Io(io_err) => ErrorResponse {
-            sandbox_id: None,
-            reason: ReasonCode::IoError,
-            message: io_err.to_string(),
-        },
-        RuntimeError::Teardown(teardown_err) => ErrorResponse {
-            sandbox_id: None,
-            reason: ReasonCode::Internal,
-            message: teardown_err.to_string(),
-        },
-        RuntimeError::NotFound(id) => ErrorResponse {
-            sandbox_id: Some(id),
-            reason: ReasonCode::Internal,
-            message: format!("sandbox {id} not found"),
-        },
-        RuntimeError::ConcurrentExec(id) => ErrorResponse {
-            sandbox_id: Some(id),
-            reason: ReasonCode::Internal,
-            message: format!("sandbox {id} already running a command"),
-        },
-        RuntimeError::Destroyed(id) => ErrorResponse {
-            sandbox_id: Some(id),
-            reason: ReasonCode::Gone,
-            message: format!("sandbox {id} has been destroyed"),
-        },
-        RuntimeError::TtlExpired(id) => ErrorResponse {
-            sandbox_id: Some(id),
-            reason: ReasonCode::TtlExpired,
-            message: format!("sandbox {id} ttl expired"),
-        },
+        SupervisorError::Runtime(runtime_err) => runtime_err.into(),
     }
 }
 

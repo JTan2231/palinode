@@ -94,6 +94,8 @@ impl SandboxSupervisor {
 
 impl From<SupervisorError> for PalinodeError {
     fn from(err: SupervisorError) -> Self {
-        PalinodeError::Message(err.to_string())
+        match err {
+            SupervisorError::Runtime(runtime_err) => runtime_err.into(),
+        }
     }
 }

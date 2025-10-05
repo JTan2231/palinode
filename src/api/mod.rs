@@ -26,6 +26,7 @@ pub struct PolicyHints {
     pub privileged: bool,
 }
 
+/// Canonical request types understood by both client transports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum SandboxRequest {
@@ -86,6 +87,11 @@ pub struct StatusRequest {
     pub sandbox_id: SandboxId,
 }
 
+/// Parameters controlling the behaviour of [`Client::list_sandboxes`](crate::api::client::Client::list_sandboxes).
+///
+/// By default only active sandboxes are returned, ordered by their creation
+/// time. Setting `include_destroyed` retains destroyed entries in the same
+/// deterministic order.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ListSandboxesRequest {
@@ -114,6 +120,12 @@ pub struct AckResponse {
     pub sandbox_id: SandboxId,
 }
 
+/// Result returned by a sandbox execution.
+///
+/// The `log_path` field provides a path to a structured log file when
+/// available. On failure the `reason` enumerates a stable [`ReasonCode`], while
+/// non-zero exit codes are surfaced via `exit_code` and typically map to
+/// `ReasonCode::ExecFailed`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RunOutcome {
     pub sandbox_id: SandboxId,
@@ -127,6 +139,7 @@ pub struct RunOutcome {
     pub log_path: Option<String>,
 }
 
+/// Snapshot-style status information for a persistent sandbox.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StatusResponse {
     pub sandbox_id: SandboxId,
@@ -149,6 +162,7 @@ pub struct ErrorResponse {
     pub message: String,
 }
 
+/// Lightweight representation returned when listing sandboxes.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct SandboxSummary {
@@ -168,6 +182,7 @@ pub struct SandboxSummary {
     pub last_exit_reason: Option<ReasonCode>,
 }
 
+/// Stable error taxonomy shared across transports and clients.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReasonCode {
@@ -179,6 +194,7 @@ pub enum ReasonCode {
     Timeout,
     Cancelled,
     Gone,
+    NotFound,
     TtlExpired,
     OomKilled,
     PidsLimitExceeded,

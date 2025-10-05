@@ -1,7 +1,8 @@
 //! Palinode runtime library exposing clients and shared API types.
 //!
 //! The bundled examples demonstrate typical usage. Run `cargo run --example run_once`
-//! to execute a command via the in-process client without spawning the daemon.
+//! to execute a command via the in-process client without spawning the daemon,
+//! or `cargo run --example persistent` for a create/exec/status/destroy flow.
 
 pub mod api;
 pub mod cgroups;

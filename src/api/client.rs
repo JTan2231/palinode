@@ -14,6 +14,7 @@ use crate::api::{
 use crate::daemon::supervisor::SandboxSupervisor;
 use crate::util::result::{PalinodeError, PalinodeResult};
 
+/// High-level interface for orchestrating sandboxes, independent of transport.
 #[async_trait]
 pub trait Client: Send + Sync {
     async fn run_once(&self, request: RunRequest) -> PalinodeResult<RunOutcome>;
@@ -21,11 +22,15 @@ pub trait Client: Send + Sync {
     async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome>;
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()>;
     async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse>;
+    /// Retrieve sandboxes ordered by creation time. When
+    /// `request.include_destroyed` is `false` only active sandboxes are
+    /// returned.
     async fn list_sandboxes(
         &self,
         request: ListSandboxesRequest,
     ) -> PalinodeResult<Vec<SandboxSummary>>;
 
+    /// Convenience helper returning all active sandboxes ordered by creation time.
     async fn list_all_sandboxes(&self) -> PalinodeResult<Vec<SandboxSummary>> {
         self.list_sandboxes(ListSandboxesRequest::default()).await
     }
@@ -73,7 +78,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::RunOnce(request);
         match self.send_request(&request).await? {
             SandboxResponse::RunOnce(outcome) => Ok(outcome),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -84,7 +89,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::Create(request);
         match self.send_request(&request).await? {
             SandboxResponse::Status(status) => Ok(status),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -95,7 +100,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::Exec(request);
         match self.send_request(&request).await? {
             SandboxResponse::Exec(outcome) => Ok(outcome),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -106,7 +111,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::Destroy(request);
         match self.send_request(&request).await? {
             SandboxResponse::Ack(_) => Ok(()),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -117,7 +122,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::Status(request);
         match self.send_request(&request).await? {
             SandboxResponse::Status(status) => Ok(status),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -131,7 +136,7 @@ impl Client for SocketClient {
         let request = SandboxRequest::ListSandboxes(request);
         match self.send_request(&request).await? {
             SandboxResponse::ListSandboxes(SandboxListResponse { sandboxes }) => Ok(sandboxes),
-            SandboxResponse::Error(err) => Err(PalinodeError::Message(err.message)),
+            SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
             ))),
@@ -140,6 +145,88 @@ impl Client for SocketClient {
 }
 
 /// In-process client that bypasses the socket and directly interacts with the supervisor.
+///
+/// # Examples
+/// ```
+/// # use std::sync::Arc;
+/// # use tokio::runtime::Builder;
+/// # use palinode::api::client::{Client, InProcessClient};
+/// # use palinode::api::{
+/// #     CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
+/// #     RunRequest, StatusRequest,
+/// # };
+/// # use palinode::daemon::config::DaemonConfig;
+/// # use palinode::daemon::SandboxSupervisor;
+/// # let result = Builder::new_current_thread()
+/// #     .enable_all()
+/// #     .build()
+/// #     .unwrap()
+/// #     .block_on(async move {
+/// #         let config = DaemonConfig::default();
+/// #         config.prepare().await?;
+/// #         let supervisor = Arc::new(SandboxSupervisor::new(config));
+/// #         let client = InProcessClient::new(supervisor);
+/// #
+/// #         let run_request = RunRequest {
+/// #             image: "ignored".into(),
+/// #             command: vec![
+/// #                 "/bin/sh".into(),
+/// #                 "-c".into(),
+/// #                 "echo run_once example".into(),
+/// #             ],
+/// #             environment: Vec::new(),
+/// #             limits: Default::default(),
+/// #             timeout_secs: Some(5),
+/// #             policy: Default::default(),
+/// #         };
+/// #         let outcome = client.run_once(run_request).await?;
+/// #         assert_eq!(outcome.exit_code, Some(0));
+/// #
+/// #         let status = client
+/// #             .create(CreateSandboxRequest {
+/// #                 image: "ignored".into(),
+/// #                 limits: Default::default(),
+/// #                 ttl_secs: None,
+/// #                 policy: Default::default(),
+/// #             })
+/// #             .await?;
+/// #
+/// #         let exec = client
+/// #             .exec_in_sandbox(ExecInSandboxRequest {
+/// #                 sandbox_id: status.sandbox_id,
+/// #                 command: vec![
+/// #                     "/bin/sh".into(),
+/// #                     "-c".into(),
+/// #                     "echo persistent example".into(),
+/// #                 ],
+/// #                 environment: Vec::new(),
+/// #                 timeout_secs: Some(5),
+/// #                 cwd: None,
+/// #             })
+/// #             .await?;
+/// #         assert_eq!(exec.exit_code, Some(0));
+/// #
+/// #         let _status = client
+/// #             .status(StatusRequest {
+/// #                 sandbox_id: status.sandbox_id,
+/// #             })
+/// #             .await?;
+/// #
+/// #         let listings = client
+/// #             .list_sandboxes(ListSandboxesRequest::default())
+/// #             .await?;
+/// #         assert!(!listings.is_empty());
+/// #
+/// #         client
+/// #             .destroy(DestroySandboxRequest {
+/// #                 sandbox_id: status.sandbox_id,
+/// #                 reason: Some("docs".into()),
+/// #             })
+/// #             .await?;
+/// #         Ok::<(), palinode::PalinodeError>(())
+/// #     });
+/// # result.unwrap();
+/// ```
 pub struct InProcessClient {
     supervisor: Arc<SandboxSupervisor>,
     state: Mutex<()>,

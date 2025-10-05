@@ -6,9 +6,9 @@ use thiserror::Error;
 use tokio::fs;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-    PolicyHints, ReasonCode, ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxPhase,
-    SandboxSummary, StatusRequest, StatusResponse,
+    CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
+    ListSandboxesRequest, PolicyHints, ReasonCode, ResourceLimits, RunOutcome, RunRequest,
+    SandboxId, SandboxPhase, SandboxSummary, StatusRequest, StatusResponse,
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::exec::{ExecError, ExecutionResult, Executor};
@@ -557,6 +557,71 @@ impl SupervisorRuntime {
                 "failed to write sandbox metrics summary"
             );
         }
+    }
+}
+
+impl From<RuntimeError> for ErrorResponse {
+    fn from(err: RuntimeError) -> Self {
+        match err {
+            RuntimeError::InvalidRequest(msg) => ErrorResponse {
+                sandbox_id: None,
+                reason: ReasonCode::PolicyEnforcementFailed,
+                message: msg.to_string(),
+            },
+            RuntimeError::Execution(exec_err) => ErrorResponse {
+                sandbox_id: None,
+                reason: ReasonCode::Internal,
+                message: exec_err.to_string(),
+            },
+            RuntimeError::Io(io_err) => ErrorResponse {
+                sandbox_id: None,
+                reason: ReasonCode::IoError,
+                message: io_err.to_string(),
+            },
+            RuntimeError::Teardown(inner) => match inner {
+                PalinodeError::Reasoned {
+                    sandbox_id,
+                    reason,
+                    message,
+                } => ErrorResponse {
+                    sandbox_id,
+                    reason,
+                    message,
+                },
+                other => ErrorResponse {
+                    sandbox_id: None,
+                    reason: ReasonCode::Internal,
+                    message: other.to_string(),
+                },
+            },
+            RuntimeError::NotFound(id) => ErrorResponse {
+                sandbox_id: Some(id),
+                reason: ReasonCode::NotFound,
+                message: format!("sandbox {id} not found"),
+            },
+            RuntimeError::ConcurrentExec(id) => ErrorResponse {
+                sandbox_id: Some(id),
+                reason: ReasonCode::ExecFailed,
+                message: format!("sandbox {id} already running a command"),
+            },
+            RuntimeError::Destroyed(id) => ErrorResponse {
+                sandbox_id: Some(id),
+                reason: ReasonCode::Gone,
+                message: format!("sandbox {id} has been destroyed"),
+            },
+            RuntimeError::TtlExpired(id) => ErrorResponse {
+                sandbox_id: Some(id),
+                reason: ReasonCode::TtlExpired,
+                message: format!("sandbox {id} ttl expired"),
+            },
+        }
+    }
+}
+
+impl From<RuntimeError> for PalinodeError {
+    fn from(err: RuntimeError) -> Self {
+        let response: ErrorResponse = err.into();
+        response.into()
     }
 }
 
