@@ -65,6 +65,14 @@ async fn main() -> PalinodeResult<()> {
         .list_sandboxes(ListSandboxesRequest::default())
         .await?;
     println!("active sandboxes: {}", sandboxes.len());
+    for summary in &sandboxes {
+        println!(
+            "summary: {} created={} updated={}",
+            summary.sandbox_id,
+            summary.created_at.as_deref().unwrap_or("--"),
+            summary.last_updated.as_deref().unwrap_or("--")
+        );
+    }
 
     client
         .destroy(DestroySandboxRequest {

@@ -159,6 +159,8 @@ pub struct StatusResponse {
     pub log_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_updated: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -169,6 +171,10 @@ pub struct ErrorResponse {
 }
 
 /// Lightweight representation returned when listing sandboxes.
+///
+/// The summary exposes stable identifiers alongside lifecycle metadata so
+/// operators can build inventory views without issuing per-sandbox status
+/// calls.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct SandboxSummary {
@@ -176,6 +182,8 @@ pub struct SandboxSummary {
     pub phase: SandboxPhase,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_updated: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub age_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

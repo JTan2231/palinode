@@ -475,6 +475,7 @@ impl SupervisorRuntime {
             }
             sandbox.phase = SandboxPhase::Destroying;
             sandbox.is_running = false;
+            sandbox.touch();
             let logger = sandbox.log.clone();
             let active = sandbox.cancel_active_execution();
             (logger, active)
@@ -632,6 +633,7 @@ impl SupervisorRuntime {
             } else {
                 sandbox.phase = SandboxPhase::Destroying;
                 sandbox.is_running = false;
+                sandbox.touch();
                 let logger = sandbox.log.clone();
                 let active = sandbox.cancel_active_execution();
                 (logger, false, active)
@@ -874,6 +876,7 @@ struct PersistentSandbox {
     log: Option<SandboxLog>,
     created_at_instant: Instant,
     created_at_wall_time: SystemTime,
+    last_updated_wall_time: SystemTime,
     ttl_secs: Option<u64>,
     phase: SandboxPhase,
     is_running: bool,
@@ -932,6 +935,8 @@ impl PersistentSandbox {
         policy: PolicyHints,
         ttl_secs: Option<u64>,
     ) -> Self {
+        let created_at_instant = Instant::now();
+        let created_at_wall_time = SystemTime::now();
         PersistentSandbox {
             id,
             image,
@@ -940,8 +945,9 @@ impl PersistentSandbox {
             work_dir,
             metrics_path,
             log,
-            created_at_instant: Instant::now(),
-            created_at_wall_time: SystemTime::now(),
+            created_at_instant,
+            created_at_wall_time,
+            last_updated_wall_time: created_at_wall_time,
             ttl_secs,
             phase: SandboxPhase::Ready,
             is_running: false,
@@ -1080,7 +1086,12 @@ impl PersistentSandbox {
         self.active_exec.clone()
     }
 
-    fn persist_status(&self) {
+    fn touch(&mut self) {
+        self.last_updated_wall_time = SystemTime::now();
+    }
+
+    fn persist_status(&mut self) {
+        self.touch();
         let status = self.status_response();
         if let Err(err) = write_persistent_summary(&self.metrics_path, &status) {
             tracing::warn!(
@@ -1106,6 +1117,7 @@ impl PersistentSandbox {
                 .as_ref()
                 .map(|log| log.path().display().to_string()),
             created_at: self.created_at_string(),
+            last_updated: self.last_updated_string(),
         }
     }
 
@@ -1149,11 +1161,17 @@ impl PersistentSandbox {
         datetime.format(&Rfc3339).ok()
     }
 
+    fn last_updated_string(&self) -> Option<String> {
+        let datetime: OffsetDateTime = OffsetDateTime::from(self.last_updated_wall_time);
+        datetime.format(&Rfc3339).ok()
+    }
+
     fn summary(&self) -> SandboxSummary {
         SandboxSummary {
             sandbox_id: self.id,
             phase: self.phase,
             created_at: self.created_at_string(),
+            last_updated: self.last_updated_string(),
             age_secs: self.age_secs(),
             ttl_remaining_secs: self.ttl_remaining_secs(),
             descriptor: Some(self.image.clone()),
@@ -1625,6 +1643,11 @@ mod tests {
             Some("image:second"),
             "descriptor should default to image"
         );
+        assert!(list[0].created_at.is_some(), "created_at should be present");
+        assert!(
+            list[0].last_updated.is_some(),
+            "last_updated should be present"
+        );
 
         cleanup(&config).await;
     }
@@ -1671,6 +1694,8 @@ mod tests {
             "destroyed sandbox included when requested"
         );
         assert_eq!(list_all[0].phase, SandboxPhase::Destroyed);
+        assert!(list_all[0].created_at.is_some());
+        assert!(list_all[0].last_updated.is_some());
 
         cleanup(&config).await;
     }

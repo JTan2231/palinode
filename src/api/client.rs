@@ -228,6 +228,9 @@ impl Client for SocketClient {
 /// #             .list_sandboxes(ListSandboxesRequest::default())
 /// #             .await?;
 /// #         assert!(!listings.is_empty());
+/// #         let first = &listings[0];
+/// #         assert!(first.created_at.is_some());
+/// #         assert!(first.last_updated.is_some());
 /// #
 /// #         client
 /// #             .destroy(DestroySandboxRequest {

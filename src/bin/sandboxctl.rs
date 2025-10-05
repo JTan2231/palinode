@@ -308,16 +308,24 @@ async fn handle_list(client: &Arc<dyn Client>, args: ListArgs) -> PalinodeResult
 }
 
 fn print_sandbox_table(sandboxes: &[SandboxSummary]) {
-    println!("{:<37} {:<14} {:<8} {}", "ID", "PHASE", "AGE", "DESC");
+    println!(
+        "{:<37} {:<14} {:<8} {:<20} {:<20} {}",
+        "ID", "PHASE", "AGE", "CREATED", "UPDATED", "DESC"
+    );
     for summary in sandboxes {
         let id = summary.sandbox_id.to_string();
         let phase = format!("{:?}", summary.phase);
         let age = format_age(summary.age_secs);
+        let created = summary.created_at.as_deref().unwrap_or("--");
+        let updated = summary.last_updated.as_deref().unwrap_or("--");
         let desc = summary
             .descriptor
             .as_deref()
             .unwrap_or_else(|| summary.log_path.as_deref().unwrap_or("--"));
-        println!("{:<37} {:<14} {:<8} {}", id, phase, age, desc);
+        println!(
+            "{:<37} {:<14} {:<8} {:<20} {:<20} {}",
+            id, phase, age, created, updated, desc
+        );
     }
 }
 
@@ -423,6 +431,12 @@ fn print_status(status: &StatusResponse) {
     println!("phase: {:?}", status.phase);
     if let Some(path) = &status.log_path {
         println!("log: {path}");
+    }
+    if let Some(created) = &status.created_at {
+        println!("created_at: {created}");
+    }
+    if let Some(updated) = &status.last_updated {
+        println!("last_updated: {updated}");
     }
     if let Some(ttl) = status.ttl_remaining_secs {
         println!("ttl_remaining_secs: {ttl}");
