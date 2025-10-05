@@ -1,55 +1,62 @@
-SNAPSHOT — palinode (time T+3)
+SNAPSHOT — palinode (time T+4)
 
 CODE STATE
-- Public Rust library surface exists with shared API types and clients:
+- Public Rust library surface with shared API types and clients:
   - api/mod.rs defines SandboxRequest/Response, Run/Create/Destroy/Status types, ResourceLimits, PolicyHints, ReasonCode, SandboxPhase, and SandboxId.
   - lib.rs re-exports public client traits/types and error/result and metrics.
-  - Client implementations: InProcessClient delegates run_once to SandboxSupervisor; create/destroy/status unimplemented. SocketClient exists but transport is not implemented.
-- Supervisor & runtime behavior (host-only execution, no isolation yet):
+  - Client implementations: InProcessClient delegates run_once to SupervisorRuntime; create/destroy/status unimplemented. SocketClient exists but transport is not implemented.
+- Supervisor & runtime behavior (host-only execution; timeout + phase logging):
   - daemon/supervisor.rs wires DaemonConfig and SupervisorRuntime; exposes run_once that calls runtime.execute.
   - daemon/runtime.rs execute(request):
-    - Validates command non-empty; allocates new SandboxId; prepares sandbox work dir under config.work_dir/<id>.
-    - Delegates to daemon/exec.rs to spawn requested program (tokio::process::Command) with cwd = sandbox work dir and env vars from request.
-    - Captures stdout/stderr and exit code; maps non-zero exit to ReasonCode::ExecFailed; metrics defaulted.
-    - Invokes teardown::TeardownPlan to remove the sandbox work dir. No namespaces, mounts, or cgroups are created yet.
-  - daemon/exec.rs runs the command on the host; no namespace/cgroup/policy enforcement.
+    - Validates non-empty command; allocates SandboxId; prepares sandbox work dir under config.work_dir/<id>.
+    - Emits phase transitions via tracing (Preparing → Launching → Running → Teardown → Finished).
+    - Delegates to daemon/exec.rs with optional timeout derived from request.timeout_secs.
+    - Maps outcomes:
+      • Success: exit_code=Some(0), reason=None.
+      • Non-zero exit: reason=ExecFailed.
+      • Spawn failure: reason=ExecFailed with stderr populated from error.
+      • Timeout: exit_code=None, reason=Timeout; returns captured stdout/stderr up to kill.
+    - Invokes TeardownPlan and propagates teardown errors; removes sandbox work dir.
+  - daemon/exec.rs runs the command on the host in the sandbox work dir, sets env from request, captures stdout/stderr concurrently, supports kill-on-drop, and enforces optional timeout (kills process, waits, returns TimedOut with captured output).
   - daemon/config.rs prepares state/log/work dirs and socket path (defaults under temp/palinode or PALINODE_STATE_DIR override).
 - Socket server skeleton:
   - api/socket.rs contains SandboxdSocketServer stub; no request handling yet. SocketClient::send_request returns not_implemented.
-- Metrics struct (metrics.rs) defined and included in RunOutcome; currently populated with defaults.
-- Teardown (teardown.rs): TeardownPlan::execute removes the sandbox work directory if present; idempotent for that path; does not handle mounts/processes/cgroups.
-- Module placeholders for future subsystems exist (ns.rs, policy.rs, cgroups.rs, rootfs.rs, entry/sandbox_init.rs, logging.rs), but no functional isolation/resource enforcement yet.
+- Metrics struct (metrics.rs) defined and included in RunOutcome; currently populated with defaults (no timings yet).
+- Teardown (teardown.rs): TeardownPlan::execute removes the sandbox work directory; idempotent for that path; does not handle mounts/processes/cgroups.
+- Tests:
+  - daemon/runtime.rs includes async tests covering: successful echo, non-zero exit mapping to ExecFailed, timeout behavior, and spawn failure mapping; all assert sandbox dir removal.
+- Placeholders for future subsystems exist (ns.rs, policy.rs, cgroups.rs, rootfs.rs, entry/sandbox_init.rs, logging.rs), but no functional isolation/resource enforcement yet.
 
 NARRATIVE STATE
 Primary Objective
-- Deliver an ephemeral, namespace-based sandbox framework with deterministic lifecycle, strong containment, and observable resource control. Library-first API with parity to daemon/CLI.
+- Deliver an ephemeral, namespace-based sandbox with deterministic lifecycle, strong containment, and observable resource control. Library-first API with parity to daemon/CLI.
 
 Recent Progress
-- Achieved a minimal host-execution lifecycle for run_once via InProcessClient: creates per-run work dir, executes command, captures stdout/err and exit code, and removes work dir on completion.
+- Implemented host-side execution with timeouts and phase logging. Outcomes now differentiate success, non-zero exits, spawn failures, and timeouts. Teardown errors are surfaced. Added runtime tests for key behaviors.
 
 Key Promises vs Current Delivery
-- Deterministic sandbox lifecycle (provision → execute → teardown → wipe): Basic happy-path implemented for work dir; no phase signaling; no timeouts/cancellation.
-- Strict containment (namespaces, caps drop, seccomp, mounts): Not implemented; all execution occurs on host namespaces.
+- Deterministic sandbox lifecycle (provision → execute → teardown → wipe): Work dir lifecycle implemented; phases logged; timeout supported; cancellation via API not yet exposed; no per-phase metrics.
+- Strict containment (namespaces, caps drop, seccomp, mounts): Not implemented; execution occurs on host namespaces.
 - Resource isolation (cgroups v2) with observable limits/events: Not implemented.
-- Orchestration API over UNIX socket with logs/metrics: Types and server stub exist; no transport handling; no structured logs.
+- Orchestration API over UNIX socket with logs/metrics: Types and server stub exist; no transport handling; logs exist only via tracing.
 - Public Rust library API with parity: InProcessClient run_once functional; other methods unimplemented; SocketClient unimplemented.
-- CLI wrapper: Binaries present per tree; behavior still pending.
+- CLI wrapper: Binaries present; behavior still pending.
 
 ACTIVE THREADS (evolved)
-- S1 — MVP Sandbox Lifecycle: Now returns real exit code/stdout/stderr and removes work dir. Next: add phase transitions, timeout/cancel, integrate namespaced exec, rootfs prep, and full teardown beyond dir removal.
+- S1 — MVP Sandbox Lifecycle: Phases logged; timeout enforced; outcomes mapped; tests added. Next: cancellation API, surface phases to clients/events, per-phase timings in metrics, integrate namespaced exec and rootfs prep, harden teardown across failures.
 - S2 — RootFS Template & Verification: rootfs.rs exists; verification/prep not yet implemented.
 - S3 — Namespaced Execution Context: ns.rs and entry/sandbox_init.rs exist; no unshare/pivot_root yet.
 - S4 — Policy Enforcement (Inside Namespace): policy.rs placeholder; no seccomp/caps logic yet.
 - S5 — Resource Control (cgroups v2): cgroups.rs placeholder; no enforcement/sampling yet.
-- S6 — Orchestration Layer & API: Shared request/response types are defined; socket server skeleton exists; SocketClient transport unimplemented.
-- S7 — Observability: RuntimeMetrics type included in RunOutcome but defaulted; no structured logs; no sampling.
-- S8 — Teardown & Wipe Invariants: Teardown invoked; currently only removes work dir; no audit utilities.
-- S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending library/socket parity.
-- S10 — Public Rust Library API: InProcessClient run_once works against runtime; other methods unimplemented; examples/tests absent.
+- S6 — Orchestration Layer & API: Shared request/response types defined; socket server skeleton exists; SocketClient transport unimplemented.
+- S7 — Observability: Phase transitions logged via tracing; metrics defaulted; no structured per-sandbox logs.
+- S8 — Teardown & Wipe Invariants: Teardown invoked and errors propagated; limited to work dir removal.
+- S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending.
+- S10 — Public Rust Library API: InProcessClient run_once works; other methods unimplemented; examples/tests absent.
 
 ACCEPTANCE (System-Level; updated with current behavior)
-- End-to-end run_once should produce exit status and stdout/err with no residual state; CURRENT: satisfied for work dir only; no mounts/cgroups created; no isolation guarantees.
+- End-to-end run_once produces exit status and stdout/err; no residual work dir; timeout honored; CURRENT: satisfied for host exec path; no mounts/cgroups created; no isolation guarantees.
 - Inside-sandbox isolation and policy; CURRENT: not implemented (host execution).
-- Resource limits and events; CURRENT: not implemented; metrics defaulted.
+- Resource limits and events; CURRENT: not implemented; metrics defaulted (timings missing).
 - Rootfs integrity verification; CURRENT: not implemented.
 - API parity between library and socket; CURRENT: library InProcessClient path works for run_once; socket path unimplemented.
