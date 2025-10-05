@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tokio::fs;
 
+use crate::api::SandboxId;
 use crate::util::result::PalinodeResult;
 
 #[derive(Clone, Debug)]
@@ -54,5 +55,17 @@ impl DaemonConfig {
             fs::create_dir_all(path).await?;
         }
         Ok(())
+    }
+
+    pub fn sandbox_log_path(&self, sandbox_id: &SandboxId) -> PathBuf {
+        self.log_dir.join(format!("{sandbox_id}.log"))
+    }
+
+    pub fn sandbox_metrics_path(&self, sandbox_id: &SandboxId) -> PathBuf {
+        self.log_dir.join(format!("{sandbox_id}.metrics.json"))
+    }
+
+    pub fn prometheus_metrics_path(&self) -> PathBuf {
+        self.state_dir.join("metrics.prom")
     }
 }

@@ -11,7 +11,10 @@ use crate::api::{
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::exec::{ExecError, ExecutionResult, Executor};
-use crate::metrics::RuntimeMetrics;
+use crate::logging::SandboxLog;
+use crate::metrics::{
+    write_persistent_summary, write_run_summary, PrometheusCounters, RunSummary, RuntimeMetrics,
+};
 use crate::teardown::TeardownPlan;
 use crate::util::{fs as fs_util, result::PalinodeError};
 
@@ -41,14 +44,19 @@ pub struct SupervisorRuntime {
     config: DaemonConfig,
     executor: Executor,
     active: HashMap<SandboxId, PersistentSandbox>,
+    prometheus: PrometheusCounters,
+    prometheus_path: PathBuf,
 }
 
 impl SupervisorRuntime {
     pub fn new(config: DaemonConfig) -> Self {
+        let prometheus_path = config.prometheus_metrics_path();
         SupervisorRuntime {
             config,
             executor: Executor::new(),
             active: HashMap::new(),
+            prometheus: PrometheusCounters::default(),
+            prometheus_path,
         }
     }
 
@@ -57,40 +65,129 @@ impl SupervisorRuntime {
             return Err(RuntimeError::InvalidRequest("run_once command is empty"));
         }
 
+        let overall_start = Instant::now();
         let sandbox_id = SandboxId::new();
         let sandbox_root = self.sandbox_root_path(&sandbox_id);
-        self.log_phase(&sandbox_id, SandboxPhase::Preparing);
+        let logger = SandboxLog::new(self.config.sandbox_log_path(&sandbox_id), sandbox_id).ok();
+
+        self.record_phase(&sandbox_id, SandboxPhase::Preparing, logger.as_ref());
         self.prepare_sandbox_dir(&sandbox_root).await?;
 
-        self.log_phase(&sandbox_id, SandboxPhase::Launching);
-        self.log_phase(&sandbox_id, SandboxPhase::Running);
+        self.record_phase(&sandbox_id, SandboxPhase::Launching, logger.as_ref());
+        self.record_phase(&sandbox_id, SandboxPhase::Running, logger.as_ref());
 
+        if let Some(log) = &logger {
+            if let Err(err) = log.log_exec_start(&request.command, request.timeout_secs, None) {
+                tracing::warn!(
+                    sandbox_id = %sandbox_id,
+                    error = %err,
+                    "failed to record exec start in sandbox log"
+                );
+            }
+        }
+
+        let exec_start = Instant::now();
         let timeout = request.timeout_secs.map(Duration::from_secs);
         let execution = self
             .executor
             .run(&request, &sandbox_root, None, timeout)
             .await;
+        let exec_end = Instant::now();
 
-        self.log_phase(&sandbox_id, SandboxPhase::Teardown);
+        self.record_phase(&sandbox_id, SandboxPhase::Teardown, logger.as_ref());
         let teardown_plan = TeardownPlan::new(self.config.work_dir.clone());
+        let teardown_start = Instant::now();
         let teardown_result = teardown_plan.execute(sandbox_id).await;
+        let teardown_end = Instant::now();
         teardown_result?;
-        self.log_phase(&sandbox_id, SandboxPhase::Finished);
+        self.record_phase(&sandbox_id, SandboxPhase::Finished, logger.as_ref());
+
+        let execution_duration_ms = exec_end.duration_since(exec_start).as_millis() as u64;
+        let teardown_duration_ms = teardown_end.duration_since(teardown_start).as_millis() as u64;
+        let total_duration_ms = teardown_end.duration_since(overall_start).as_millis() as u64;
+        let metrics = RuntimeMetrics::with_durations(
+            execution_duration_ms,
+            teardown_duration_ms,
+            total_duration_ms,
+        );
 
         match execution {
-            Ok(execution) => Ok(self.build_outcome(sandbox_id, execution)),
+            Ok(execution) => {
+                let mut outcome = self.build_outcome(sandbox_id, execution);
+                outcome.metrics = metrics.clone();
+                if let Some(log) = &logger {
+                    if let Err(err) = log.log_exec_outcome(&outcome) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record exec outcome"
+                        );
+                    }
+                }
+                self.persist_run_summary(SandboxPhase::Finished, &outcome);
+                self.record_prometheus(sandbox_id, &outcome);
+                Ok(outcome)
+            }
             Err(ExecError::TimedOut { stdout, stderr, .. }) => {
-                Ok(self.build_timeout_outcome(sandbox_id, stdout, stderr))
+                let mut outcome = self.build_timeout_outcome(sandbox_id, stdout, stderr);
+                outcome.metrics = metrics.clone();
+                if let Some(log) = &logger {
+                    if let Err(err) = log.log_exec_outcome(&outcome) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record timeout outcome"
+                        );
+                    }
+                }
+                self.persist_run_summary(SandboxPhase::ExecTimedOut, &outcome);
+                self.record_prometheus(sandbox_id, &outcome);
+                Ok(outcome)
             }
             Err(ExecError::Spawn { source }) => {
-                Ok(self.build_spawn_failure_outcome(sandbox_id, source.to_string()))
+                let mut outcome = self.build_spawn_failure_outcome(sandbox_id, source.to_string());
+                outcome.metrics = metrics.clone();
+                if let Some(log) = &logger {
+                    if let Err(err) = log.log_exec_outcome(&outcome) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record spawn failure outcome"
+                        );
+                    }
+                }
+                self.persist_run_summary(SandboxPhase::Finished, &outcome);
+                self.record_prometheus(sandbox_id, &outcome);
+                Ok(outcome)
             }
             Err(ExecError::MissingCommand) => {
+                if let Some(log) = &logger {
+                    if let Err(err) =
+                        log.log_error(ReasonCode::ExecFailed, "run_once command is empty")
+                    {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record exec error"
+                        );
+                    }
+                }
                 Err(RuntimeError::InvalidRequest("run_once command is empty"))
             }
             Err(err @ ExecError::Wait { .. })
             | Err(err @ ExecError::Capture { .. })
-            | Err(err @ ExecError::Join { .. }) => Err(RuntimeError::Execution(err)),
+            | Err(err @ ExecError::Join { .. }) => {
+                if let Some(log) = &logger {
+                    if let Err(log_err) = log.log_error(ReasonCode::Internal, &err.to_string()) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %log_err,
+                            "failed to record internal exec error"
+                        );
+                    }
+                }
+                Err(RuntimeError::Execution(err))
+            }
         }
     }
 
@@ -100,21 +197,45 @@ impl SupervisorRuntime {
     ) -> Result<StatusResponse, RuntimeError> {
         let sandbox_id = SandboxId::new();
         let sandbox_root = self.sandbox_root_path(&sandbox_id);
-        self.log_phase(&sandbox_id, SandboxPhase::Preparing);
+        let logger = SandboxLog::new(self.config.sandbox_log_path(&sandbox_id), sandbox_id).ok();
+        let metrics_path = self.config.sandbox_metrics_path(&sandbox_id);
+
+        self.record_phase(&sandbox_id, SandboxPhase::Preparing, logger.as_ref());
         self.prepare_sandbox_dir(&sandbox_root).await?;
 
         let sandbox = PersistentSandbox::new(
             sandbox_id,
             request.image,
             sandbox_root,
+            metrics_path.clone(),
+            logger.clone(),
             request.limits,
             request.policy,
             request.ttl_secs,
         );
 
-        self.log_phase(&sandbox_id, SandboxPhase::Ready);
+        if let Some(log) = &logger {
+            if let Err(err) = log.log_create() {
+                tracing::warn!(
+                    sandbox_id = %sandbox_id,
+                    error = %err,
+                    "failed to log sandbox create event"
+                );
+            }
+        }
+
+        self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
         let status = sandbox.status_response();
         self.active.insert(sandbox_id, sandbox);
+
+        if let Err(err) = write_persistent_summary(&metrics_path, &status) {
+            tracing::warn!(
+                sandbox_id = %sandbox_id,
+                error = %err,
+                "failed to write initial sandbox metrics summary"
+            );
+        }
+
         Ok(status)
     }
 
@@ -123,6 +244,11 @@ impl SupervisorRuntime {
         request: ExecInSandboxRequest,
     ) -> Result<RunOutcome, RuntimeError> {
         let sandbox_id = request.sandbox_id;
+        let logger = self
+            .active
+            .get(&sandbox_id)
+            .and_then(|sandbox| sandbox.log.clone());
+        let overall_start = Instant::now();
         let exec_ctx = {
             let sandbox = self
                 .active
@@ -135,9 +261,10 @@ impl SupervisorRuntime {
                 request.cwd,
             )?
         };
-        self.log_phase(&sandbox_id, SandboxPhase::ExecRunning);
+        self.record_phase(&sandbox_id, SandboxPhase::ExecRunning, logger.as_ref());
 
         let timeout = exec_ctx.run_request.timeout_secs.map(Duration::from_secs);
+        let exec_start = Instant::now();
         let execution = self
             .executor
             .run(
@@ -147,10 +274,21 @@ impl SupervisorRuntime {
                 timeout,
             )
             .await;
+        let exec_end = Instant::now();
+
+        let execution_duration_ms = exec_end.duration_since(exec_start).as_millis() as u64;
+        let total_duration_ms = Instant::now().duration_since(overall_start).as_millis() as u64;
+        let teardown_duration_ms = total_duration_ms.saturating_sub(execution_duration_ms);
+        let metrics = RuntimeMetrics::with_durations(
+            execution_duration_ms,
+            teardown_duration_ms,
+            total_duration_ms,
+        );
 
         match execution {
             Ok(result) => {
-                let outcome = self.build_outcome(sandbox_id, result);
+                let mut outcome = self.build_outcome(sandbox_id, result);
+                outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
                         .active
@@ -158,11 +296,13 @@ impl SupervisorRuntime {
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.record_execution(outcome.clone(), SandboxPhase::Ready);
                 }
-                self.log_phase(&sandbox_id, SandboxPhase::Ready);
+                self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
+                self.record_prometheus(sandbox_id, &outcome);
                 Ok(outcome)
             }
             Err(ExecError::TimedOut { stdout, stderr, .. }) => {
-                let outcome = self.build_timeout_outcome(sandbox_id, stdout, stderr);
+                let mut outcome = self.build_timeout_outcome(sandbox_id, stdout, stderr);
+                outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
                         .active
@@ -170,11 +310,13 @@ impl SupervisorRuntime {
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.record_execution(outcome.clone(), SandboxPhase::ExecTimedOut);
                 }
-                self.log_phase(&sandbox_id, SandboxPhase::ExecTimedOut);
+                self.record_phase(&sandbox_id, SandboxPhase::ExecTimedOut, logger.as_ref());
+                self.record_prometheus(sandbox_id, &outcome);
                 Ok(outcome)
             }
             Err(ExecError::Spawn { source }) => {
-                let outcome = self.build_spawn_failure_outcome(sandbox_id, source.to_string());
+                let mut outcome = self.build_spawn_failure_outcome(sandbox_id, source.to_string());
+                outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
                         .active
@@ -182,7 +324,8 @@ impl SupervisorRuntime {
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.record_execution(outcome.clone(), SandboxPhase::Ready);
                 }
-                self.log_phase(&sandbox_id, SandboxPhase::Ready);
+                self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
+                self.record_prometheus(sandbox_id, &outcome);
                 Ok(outcome)
             }
             Err(ExecError::MissingCommand) => {
@@ -193,7 +336,17 @@ impl SupervisorRuntime {
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.reset_after_error();
                 }
-                self.log_phase(&sandbox_id, SandboxPhase::Ready);
+                if let Some(log) = &logger {
+                    if let Err(err) = log.log_error(ReasonCode::ExecFailed, "exec command is empty")
+                    {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record exec error"
+                        );
+                    }
+                }
+                self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
                 Err(RuntimeError::InvalidRequest("exec command is empty"))
             }
             Err(err @ ExecError::Wait { .. })
@@ -206,7 +359,16 @@ impl SupervisorRuntime {
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.reset_after_error();
                 }
-                self.log_phase(&sandbox_id, SandboxPhase::Ready);
+                if let Some(log) = &logger {
+                    if let Err(log_err) = log.log_error(ReasonCode::Internal, &err.to_string()) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %log_err,
+                            "failed to record internal exec error"
+                        );
+                    }
+                }
+                self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
                 Err(RuntimeError::Execution(err))
             }
         }
@@ -214,6 +376,10 @@ impl SupervisorRuntime {
 
     pub async fn destroy(&mut self, request: DestroySandboxRequest) -> Result<(), RuntimeError> {
         let sandbox_id = request.sandbox_id;
+        let logger = self
+            .active
+            .get(&sandbox_id)
+            .and_then(|sandbox| sandbox.log.clone());
         {
             let sandbox = self
                 .active
@@ -225,15 +391,15 @@ impl SupervisorRuntime {
             sandbox.phase = SandboxPhase::Destroying;
             sandbox.is_running = false;
         }
-        self.log_phase(&sandbox_id, SandboxPhase::Destroying);
+        self.record_phase(&sandbox_id, SandboxPhase::Destroying, logger.as_ref());
 
         let teardown_plan = TeardownPlan::new(self.config.work_dir.clone());
         teardown_plan.execute(sandbox_id).await?;
 
         if let Some(sandbox) = self.active.get_mut(&sandbox_id) {
-            sandbox.mark_destroyed();
+            sandbox.mark_destroyed(request.reason.clone());
         }
-        self.log_phase(&sandbox_id, SandboxPhase::Destroyed);
+        self.record_phase(&sandbox_id, SandboxPhase::Destroyed, logger.as_ref());
         Ok(())
     }
 
@@ -301,6 +467,47 @@ impl SupervisorRuntime {
     fn log_phase(&self, sandbox_id: &SandboxId, phase: SandboxPhase) {
         tracing::info!(sandbox_id = %sandbox_id, phase = ?phase, "sandbox phase transition");
     }
+
+    fn record_phase(&self, sandbox_id: &SandboxId, phase: SandboxPhase, log: Option<&SandboxLog>) {
+        self.log_phase(sandbox_id, phase);
+        if let Some(logger) = log {
+            if let Err(err) = logger.log_phase(phase) {
+                tracing::warn!(
+                    sandbox_id = %sandbox_id,
+                    error = %err,
+                    "failed to write sandbox phase log"
+                );
+            }
+        }
+    }
+
+    fn record_prometheus(&self, sandbox_id: SandboxId, outcome: &RunOutcome) {
+        self.prometheus.record_outcome(outcome);
+        if let Err(err) = self.prometheus.write_to(&self.prometheus_path) {
+            tracing::warn!(
+                sandbox_id = %sandbox_id,
+                error = %err,
+                "failed to write prometheus metrics"
+            );
+        }
+    }
+
+    fn persist_run_summary(&self, phase: SandboxPhase, outcome: &RunOutcome) {
+        let path = self.config.sandbox_metrics_path(&outcome.sandbox_id);
+        let summary = RunSummary {
+            sandbox_id: outcome.sandbox_id,
+            phase,
+            outcome: outcome.clone(),
+        };
+
+        if let Err(err) = write_run_summary(&path, &summary) {
+            tracing::warn!(
+                sandbox_id = %outcome.sandbox_id,
+                error = %err,
+                "failed to write sandbox metrics summary"
+            );
+        }
+    }
 }
 
 struct PersistentSandbox {
@@ -309,6 +516,8 @@ struct PersistentSandbox {
     limits: ResourceLimits,
     policy: PolicyHints,
     work_dir: PathBuf,
+    metrics_path: PathBuf,
+    log: Option<SandboxLog>,
     created_at: Instant,
     ttl_secs: Option<u64>,
     phase: SandboxPhase,
@@ -328,6 +537,8 @@ impl PersistentSandbox {
         id: SandboxId,
         image: String,
         work_dir: PathBuf,
+        metrics_path: PathBuf,
+        log: Option<SandboxLog>,
         limits: ResourceLimits,
         policy: PolicyHints,
         ttl_secs: Option<u64>,
@@ -338,6 +549,8 @@ impl PersistentSandbox {
             limits,
             policy,
             work_dir,
+            metrics_path,
+            log,
             created_at: Instant::now(),
             ttl_secs,
             phase: SandboxPhase::Ready,
@@ -379,8 +592,24 @@ impl PersistentSandbox {
             policy: self.policy.clone(),
         };
 
+        let cwd_display = cwd_path.as_ref().map(|path| path.display().to_string());
+        if let Some(log) = &self.log {
+            if let Err(err) = log.log_exec_start(
+                &run_request.command,
+                run_request.timeout_secs,
+                cwd_display.as_deref(),
+            ) {
+                tracing::warn!(
+                    sandbox_id = %self.id,
+                    error = %err,
+                    "failed to log persistent exec start"
+                );
+            }
+        }
+
         self.is_running = true;
         self.phase = SandboxPhase::ExecRunning;
+        self.persist_status();
 
         Ok(ExecContext {
             run_request,
@@ -393,9 +622,19 @@ impl PersistentSandbox {
         if self.recent_executions.len() == RECENT_EXECUTION_LIMIT {
             self.recent_executions.pop_front();
         }
+        if let Some(log) = &self.log {
+            if let Err(err) = log.log_exec_outcome(&outcome) {
+                tracing::warn!(
+                    sandbox_id = %self.id,
+                    error = %err,
+                    "failed to log exec outcome"
+                );
+            }
+        }
         self.recent_executions.push_back(outcome);
         self.phase = phase;
         self.is_running = false;
+        self.persist_status();
     }
 
     fn reset_after_error(&mut self) {
@@ -403,12 +642,34 @@ impl PersistentSandbox {
         if !self.destroyed {
             self.phase = SandboxPhase::Ready;
         }
+        self.persist_status();
     }
 
-    fn mark_destroyed(&mut self) {
+    fn mark_destroyed(&mut self, reason: Option<String>) {
         self.destroyed = true;
         self.is_running = false;
         self.phase = SandboxPhase::Destroyed;
+        if let Some(log) = &self.log {
+            if let Err(err) = log.log_destroy(reason.as_deref()) {
+                tracing::warn!(
+                    sandbox_id = %self.id,
+                    error = %err,
+                    "failed to log sandbox destroy"
+                );
+            }
+        }
+        self.persist_status();
+    }
+
+    fn persist_status(&self) {
+        let status = self.status_response();
+        if let Err(err) = write_persistent_summary(&self.metrics_path, &status) {
+            tracing::warn!(
+                sandbox_id = %self.id,
+                error = %err,
+                "failed to write sandbox status summary"
+            );
+        }
     }
 
     fn status_response(&self) -> StatusResponse {
@@ -457,6 +718,7 @@ impl PersistentSandbox {
 mod tests {
     use super::*;
     use crate::daemon::config::DaemonConfig;
+    use serde_json::Value;
     use tokio::fs;
 
     fn test_config() -> DaemonConfig {
@@ -575,6 +837,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn execute_writes_observability_artifacts() {
+        let (runtime, config) = setup_runtime().await;
+        let request = build_run_request(&["/bin/sh", "-c", "echo observability"], None);
+
+        let outcome = runtime
+            .execute(request)
+            .await
+            .expect("run_once should succeed");
+
+        let sandbox_id = outcome.sandbox_id;
+        let log_path = config.sandbox_log_path(&sandbox_id);
+
+        let log_contents = fs::read_to_string(&log_path)
+            .await
+            .expect("log file should exist");
+        assert!(log_contents.contains("\"event\":\"phase\""));
+        assert!(log_contents.contains("\"event\":\"exec_outcome\""));
+
+        let metrics_path = config.sandbox_metrics_path(&sandbox_id);
+        let metrics_contents = fs::read_to_string(&metrics_path)
+            .await
+            .expect("metrics summary should exist");
+        let summary: Value =
+            serde_json::from_str(&metrics_contents).expect("summary should be valid json");
+        assert!(
+            summary["outcome"]["metrics"]["total_duration_ms"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0,
+            "total duration should be populated"
+        );
+
+        let prom_path = config.prometheus_metrics_path();
+        let prom_contents = fs::read_to_string(&prom_path)
+            .await
+            .expect("prometheus metrics should exist");
+        assert!(prom_contents.contains("palinode_total_runs 1"));
+
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
     async fn create_returns_ready_status() {
         let (mut runtime, config) = setup_runtime().await;
         let status = runtime
@@ -678,6 +982,84 @@ mod tests {
             })
             .await
             .expect("second destroy should be idempotent");
+
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn persistent_lifecycle_writes_logs_and_metrics() {
+        let (mut runtime, config) = setup_runtime().await;
+        let status = runtime
+            .create(CreateSandboxRequest {
+                image: "busybox:latest".into(),
+                limits: Default::default(),
+                ttl_secs: None,
+                policy: Default::default(),
+            })
+            .await
+            .expect("create should succeed");
+
+        let sandbox_id = status.sandbox_id;
+        let log_path = config.sandbox_log_path(&sandbox_id);
+        let log_contents = fs::read_to_string(&log_path)
+            .await
+            .expect("log should exist after create");
+        assert!(log_contents.contains("\"event\":\"create\""));
+
+        let exec_outcome = runtime
+            .exec_in_sandbox(ExecInSandboxRequest {
+                sandbox_id,
+                command: vec!["/bin/sh".into(), "-c".into(), "echo persistent".into()],
+                environment: Vec::new(),
+                timeout_secs: Some(5),
+                cwd: None,
+            })
+            .await
+            .expect("exec should succeed");
+        assert_eq!(exec_outcome.exit_code, Some(0));
+
+        let updated_log = fs::read_to_string(&log_path)
+            .await
+            .expect("log should be readable after exec");
+        assert!(updated_log.contains("\"event\":\"exec_outcome\""));
+
+        runtime
+            .destroy(DestroySandboxRequest {
+                sandbox_id,
+                reason: Some("test".into()),
+            })
+            .await
+            .expect("destroy should succeed");
+
+        let final_log = fs::read_to_string(&log_path)
+            .await
+            .expect("log should be readable after destroy");
+        assert!(final_log.contains("\"event\":\"destroy\""));
+
+        let metrics_path = config.sandbox_metrics_path(&sandbox_id);
+        let metrics_contents = fs::read_to_string(&metrics_path)
+            .await
+            .expect("persistent metrics should exist");
+        let summary: Value =
+            serde_json::from_str(&metrics_contents).expect("summary should be valid json");
+        assert_eq!(
+            summary["recent_executions"]
+                .as_array()
+                .map(|a| a.len())
+                .unwrap_or(0),
+            1
+        );
+        assert_eq!(
+            summary["phase"].as_str(),
+            Some("destroyed"),
+            "sandbox should be marked destroyed"
+        );
+
+        let prom_path = config.prometheus_metrics_path();
+        let prom_contents = fs::read_to_string(&prom_path)
+            .await
+            .expect("prometheus metrics should exist");
+        assert!(prom_contents.contains("palinode_total_runs 1"));
 
         cleanup(&config).await;
     }
