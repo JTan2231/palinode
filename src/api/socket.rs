@@ -1,8 +1,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::daemon::supervisor::SandboxSupervisor;
-use crate::util::result::PalinodeResult;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+
+use crate::api::{
+    ErrorResponse, ReasonCode, RunRequest, SandboxRequest, SandboxResponse, StatusRequest,
+};
+use crate::daemon::runtime::RuntimeError;
+use crate::daemon::supervisor::{SandboxSupervisor, SupervisorError};
+use crate::util::result::{PalinodeError, PalinodeResult};
+
+const FRAME_LEN_BYTES: usize = 4;
 
 pub struct SandboxdSocketServer {
     socket_path: PathBuf,
@@ -17,16 +26,286 @@ impl SandboxdSocketServer {
         }
     }
 
-    pub async fn run(&self) -> PalinodeResult<()> {
-        tracing::info!(
-            path = %self.socket_path.display(),
-            "sandboxd socket server stub starting"
-        );
-        tracing::info!("supervisor configured",);
-        Ok(())
+    pub async fn run(self) -> PalinodeResult<()> {
+        let socket_path = self.socket_path.clone();
+        if tokio::fs::try_exists(&socket_path).await? {
+            tokio::fs::remove_file(&socket_path).await?;
+        }
+
+        let listener = UnixListener::bind(&socket_path)?;
+        let _cleanup = SocketCleanup::new(socket_path); // ensures socket file removed on shutdown
+
+        tracing::info!(path = %self.socket_path.display(), "sandboxd socket server starting");
+
+        loop {
+            let (stream, _) = listener.accept().await?;
+            let supervisor = self.supervisor.clone();
+            tokio::spawn(async move {
+                if let Err(err) = handle_connection(stream, supervisor).await {
+                    tracing::warn!(error = %err, "socket connection failed");
+                }
+            });
+        }
     }
 
     pub fn supervisor(&self) -> &Arc<SandboxSupervisor> {
         &self.supervisor
+    }
+}
+
+struct SocketCleanup {
+    path: PathBuf,
+}
+
+impl SocketCleanup {
+    fn new(path: PathBuf) -> Self {
+        SocketCleanup { path }
+    }
+}
+
+impl Drop for SocketCleanup {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            if let Err(err) = std::fs::remove_file(&self.path) {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    error = %err,
+                    "failed to remove socket file on cleanup"
+                );
+            }
+        }
+    }
+}
+
+async fn handle_connection(
+    mut stream: UnixStream,
+    supervisor: Arc<SandboxSupervisor>,
+) -> PalinodeResult<()> {
+    let request_bytes = read_frame(&mut stream).await?;
+    let request: SandboxRequest = serde_json::from_slice(&request_bytes)?;
+
+    let response = match request {
+        SandboxRequest::RunOnce(run_request) => handle_run_once(supervisor, run_request).await,
+        SandboxRequest::Status(status) => handle_status(status),
+        other => unsupported_action_response(&other),
+    };
+
+    let response_bytes = serde_json::to_vec(&response)?;
+    write_frame(&mut stream, &response_bytes).await?;
+    Ok(())
+}
+
+async fn handle_run_once(
+    supervisor: Arc<SandboxSupervisor>,
+    request: RunRequest,
+) -> SandboxResponse {
+    match supervisor.run_once(request).await {
+        Ok(outcome) => SandboxResponse::RunOnce(outcome),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
+}
+
+fn handle_status(_request: StatusRequest) -> SandboxResponse {
+    SandboxResponse::Error(ErrorResponse {
+        sandbox_id: None,
+        reason: ReasonCode::Internal,
+        message: "status action is not implemented".to_string(),
+    })
+}
+
+fn unsupported_action_response(request: &SandboxRequest) -> SandboxResponse {
+    SandboxResponse::Error(ErrorResponse {
+        sandbox_id: None,
+        reason: ReasonCode::Internal,
+        message: format!("unsupported action: {request:?}"),
+    })
+}
+
+fn supervisor_error_to_response(err: SupervisorError) -> ErrorResponse {
+    match err {
+        SupervisorError::Runtime(runtime_err) => runtime_error_to_error_response(runtime_err),
+    }
+}
+
+fn runtime_error_to_error_response(err: RuntimeError) -> ErrorResponse {
+    match err {
+        RuntimeError::InvalidRequest(msg) => ErrorResponse {
+            sandbox_id: None,
+            reason: ReasonCode::PolicyEnforcementFailed,
+            message: msg.to_string(),
+        },
+        RuntimeError::Execution(exec_err) => ErrorResponse {
+            sandbox_id: None,
+            reason: ReasonCode::Internal,
+            message: exec_err.to_string(),
+        },
+        RuntimeError::Io(io_err) => ErrorResponse {
+            sandbox_id: None,
+            reason: ReasonCode::IoError,
+            message: io_err.to_string(),
+        },
+        RuntimeError::Teardown(teardown_err) => ErrorResponse {
+            sandbox_id: None,
+            reason: ReasonCode::Internal,
+            message: teardown_err.to_string(),
+        },
+    }
+}
+
+async fn read_frame(stream: &mut UnixStream) -> PalinodeResult<Vec<u8>> {
+    let mut len_buf = [0_u8; FRAME_LEN_BYTES];
+    stream.read_exact(&mut len_buf).await?;
+    let length = u32::from_be_bytes(len_buf) as usize;
+    let mut data = vec![0_u8; length];
+    stream.read_exact(&mut data).await?;
+    Ok(data)
+}
+
+async fn write_frame(stream: &mut UnixStream, payload: &[u8]) -> PalinodeResult<()> {
+    if payload.len() > u32::MAX as usize {
+        return Err(PalinodeError::Message(
+            "payload too large for length-prefixed frame".to_string(),
+        ));
+    }
+
+    let len = payload.len() as u32;
+    stream.write_all(&len.to_be_bytes()).await?;
+    stream.write_all(payload).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::client::{Client, InProcessClient, SocketClient};
+    use crate::daemon::config::DaemonConfig;
+    use std::io::ErrorKind;
+
+    fn test_config() -> DaemonConfig {
+        let base = std::env::current_dir()
+            .expect("current dir")
+            .join("target")
+            .join("socket-tests")
+            .join(uuid::Uuid::new_v4().to_string());
+        let socket = base.join("sock");
+        DaemonConfig::new(socket, base)
+    }
+
+    async fn setup_supervisor() -> (Arc<SandboxSupervisor>, DaemonConfig) {
+        let config = test_config();
+        config.prepare().await.expect("config prepare succeeds");
+        let supervisor = Arc::new(SandboxSupervisor::new(config.clone()));
+        (supervisor, config)
+    }
+
+    fn spawn_server(server: SandboxdSocketServer) -> tokio::task::JoinHandle<PalinodeResult<()>> {
+        tokio::spawn(async move { server.run().await })
+    }
+
+    async fn wait_for_socket(path: &std::path::Path) -> bool {
+        const ATTEMPTS: usize = 100;
+        for _ in 0..ATTEMPTS {
+            if tokio::fs::try_exists(path)
+                .await
+                .expect("socket path existence check should succeed")
+            {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    async fn cleanup(config: &DaemonConfig) {
+        if config.state_dir.exists() {
+            let _ = tokio::fs::remove_dir_all(&config.state_dir).await;
+        }
+    }
+
+    fn build_run_request() -> RunRequest {
+        RunRequest {
+            image: "library/busybox:latest".into(),
+            command: vec!["/bin/sh".into(), "-c".into(), "echo socket parity".into()],
+            environment: Vec::new(),
+            limits: Default::default(),
+            timeout_secs: Some(5),
+            policy: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_once_over_socket_matches_inprocess_client() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor.clone());
+        let server_task = spawn_server(server);
+
+        // Allow listener to bind before connecting.
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let socket_client = SocketClient::new(&config.socket_path);
+        let inprocess_client = InProcessClient::new(supervisor);
+        let request = build_run_request();
+
+        let socket_outcome = socket_client
+            .run_once(request.clone())
+            .await
+            .expect("socket run_once should succeed");
+        let inprocess_outcome = inprocess_client
+            .run_once(request)
+            .await
+            .expect("in-process run_once should succeed");
+
+        assert_eq!(socket_outcome.exit_code, inprocess_outcome.exit_code);
+        assert_eq!(socket_outcome.reason, inprocess_outcome.reason);
+        assert_eq!(socket_outcome.stdout, inprocess_outcome.stdout);
+        assert_eq!(socket_outcome.stderr, inprocess_outcome.stderr);
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn socket_client_surfaces_invalid_requests() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor);
+        let server_task = spawn_server(server);
+
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let client = SocketClient::new(&config.socket_path);
+        let mut request = build_run_request();
+        request.command.clear();
+
+        let err = client
+            .run_once(request)
+            .await
+            .expect_err("invalid request should fail");
+        assert!(err.to_string().contains("run_once command is empty"));
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
     }
 }

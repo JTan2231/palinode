@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use crate::api::{
@@ -31,9 +33,27 @@ impl SocketClient {
         }
     }
 
-    async fn send_request(&self, _request: &SandboxRequest) -> PalinodeResult<SandboxResponse> {
-        let _ = &self.socket_path;
-        Err(PalinodeError::not_implemented("socket client transport"))
+    async fn send_request(&self, request: &SandboxRequest) -> PalinodeResult<SandboxResponse> {
+        let mut stream = UnixStream::connect(&self.socket_path).await?;
+        let payload = serde_json::to_vec(request)?;
+        if payload.len() > u32::MAX as usize {
+            return Err(PalinodeError::Message(
+                "request too large for framing protocol".into(),
+            ));
+        }
+
+        let len = payload.len() as u32;
+        stream.write_all(&len.to_be_bytes()).await?;
+        stream.write_all(&payload).await?;
+        stream.flush().await?;
+
+        let mut len_buf = [0_u8; 4];
+        stream.read_exact(&mut len_buf).await?;
+        let resp_len = u32::from_be_bytes(len_buf) as usize;
+        let mut resp_buf = vec![0_u8; resp_len];
+        stream.read_exact(&mut resp_buf).await?;
+        let response = serde_json::from_slice(&resp_buf)?;
+        Ok(response)
     }
 }
 
