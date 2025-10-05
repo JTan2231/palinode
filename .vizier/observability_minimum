@@ -12,3 +12,14 @@ Acceptance:
 
 ---
 
+Thread link: S7 — Observability; Snapshot ref: T+14 (logs + timings shipped; inventory pending)
+
+Operator inventory via ListSandboxes
+- Add minimal operator view: list summaries include created_at and last_updated; wire to CLI `list`.
+- Include log_path in Status outputs and document how to correlate with list entries.
+- Acceptance:
+  - `sandboxctl list` gives a compact summary; `sandboxctl status <id>` shows log_path; docs describe how to tail logs for active sandboxes.
+
+
+---
+

@@ -39,3 +39,22 @@ Acceptance
 
 ---
 
+Thread link: S6 — Orchestration Layer & API; Snapshot ref: T+14 (RPCs shipped except List)
+
+Add RPC: ListSandboxes with snapshot semantics
+- Behavior:
+  - Request has no parameters beyond optional filter placeholder (not implemented now).
+  - Response is a vector of SandboxSummary { id, phase, created_at, last_updated, descriptor? } ordered ascending by created_at.
+  - Semantics: view is captured under a registry read lock; returns empty list when none.
+- Error mapping: Any internal error → 500; no NotFound for empty registry.
+- Socket protocol: extend framed JSON to include "ListSandboxes" variant; version banner mention in rustdoc.
+
+CLI integration
+- Add `sandboxctl list` that prints table/JSON of summaries with stable order.
+- Acceptance:
+  - With three sandboxes created at t1<t2<t3, `list` shows [s1, s2, s3] consistently across repeated invocations.
+  - When one is destroyed, it disappears from subsequent list results; empty registry yields no error and prints nothing (or an explicit "no sandboxes" message).
+
+
+---
+

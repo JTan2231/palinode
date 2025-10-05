@@ -39,3 +39,25 @@ Cross-links
 
 ---
 
+Thread link: S1-P — Persistent Sandbox Mode; Snapshot ref: T+14 (Persistent lifecycle largely met; TTL, cancellation, inventory pending)
+
+Scope refinement — TTL and cancellation
+- Problem: Types expose TTL and phases, but runtime does not enforce TTL nor surface expiry consistently; no user-facing cancellation.
+- Desired behavior:
+  - TTL enforcement: sandboxes with expired TTL transition to Destroying→Destroyed on first observation (background tick or on API touch). Subsequent API calls return Reason: TtlExpired (Status may show terminal state with reason).
+  - Cancellation: Exec operations can be cancelled by caller; if cancelled, process is terminated and outcome reflects Cancelled with clear Reason.
+- Acceptance:
+  - Creating a sandbox with ttl_ms=50 results in automatic teardown within ~1s after expiry without further calls; Status after expiry reports Destroyed with reason TtlExpired; Destroy after expiry returns Gone/TtlExpired mapping.
+  - An in-flight exec cancelled by the caller terminates promptly and Status history records a Cancelled outcome.
+
+Inventory integration
+- Problem: Operators lack a list view; ListSandboxes RPC planned elsewhere—this mode must integrate with that view.
+- Desired behavior: Each sandbox exposes summary fields (id, phase, created_at, last_updated, optional descriptor) consumable by ListSandboxes.
+- Acceptance: After creating two sandboxes, calling list returns both in stable created_at order; after destroying one, list no longer shows it; empty registry returns [].
+
+Notes/Trade space:
+- Enforcement mechanism left open (timer wheel vs on-touch check); cancellation signalling left open (signal vs handle), provided acceptance holds.
+
+
+---
+

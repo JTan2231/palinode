@@ -24,3 +24,15 @@ T+14 — Align with ListSandboxes semantics and destroy behavior
 
 ---
 
+Thread link: S10 — Public Rust Library API; Snapshot ref: T+14 (parity pending for listing)
+
+Add list_sandboxes to the Library client trait(s)
+- Behavior: returns Vec<SandboxSummary> with fields aligned to orchestration contract; stable order guaranteed by server.
+- Parity: Implement for InProcessClient and SocketClient with identical semantics and error types.
+- Docs/Examples: Add rustdoc example and an examples/list.rs showcasing both clients.
+- Acceptance:
+  - Unit/integration tests assert both clients return same ordered data for a seeded set of sandboxes and handle empty-registry case.
+
+
+---
+
