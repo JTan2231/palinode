@@ -36,3 +36,17 @@ Acceptance: tests confirm work dir is gone post-run and repeated teardown is a n
 
 ---
 
+
+---
+T+10 update — Clarify destroy semantics
+
+Notes:
+- Destroy now returns an error (Gone) on repeat rather than silently succeeding; update invariants to reflect user-visible behavior vs internal idempotency.
+- Work directory removal remains guaranteed on first destroy; no mounts/cgroups/process cleanup yet.
+
+Next:
+- Define observable guarantees for partial teardown failures once isolation subsystems arrive (e.g., cgroup/mount leaks) and how Status/List will report them.
+
+
+---
+

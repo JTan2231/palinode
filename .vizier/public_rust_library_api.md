@@ -40,3 +40,19 @@ Docs
 
 ---
 
+
+---
+T+10 update — Persistent lifecycle parity achieved
+
+Completed:
+- Client trait extended with exec_in_sandbox/status/destroy; both InProcess and Socket clients implement persistent actions.
+- Examples: run_once example added; add persistent example next.
+
+Next:
+- Add list_sandboxes() returning Vec<SandboxSummary> with stable ordering; mirror over socket.
+- Rustdoc: document ReasonCode changes (Gone/TtlExpired), log_path fields, and destroy semantics.
+- Provide end-to-end examples: create → exec → status → destroy.
+
+
+---
+

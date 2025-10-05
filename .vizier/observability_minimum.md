@@ -24,3 +24,20 @@ Acceptance: logs present for run_once; fields validated in tests; Metrics non-de
 
 ---
 
+
+---
+T+10 update — Per-sandbox logs and timings landed
+
+Completed:
+- JSONL per-sandbox logs via logging::SandboxLog; phases and exec outcomes recorded.
+- API surfaces log_path in RunOutcome and StatusResponse; CLI prints path.
+- RuntimeMetrics now records execution/teardown/total durations; CLI prints when present.
+
+Next:
+- Add per-phase timings and counters; consider Prometheus/textfile exposition or integrate with existing metrics output if present.
+- Document log file retention/rotation expectations.
+- Ensure logs/metrics are included in Status summaries written to disk and discoverable via CLI.
+
+
+---
+

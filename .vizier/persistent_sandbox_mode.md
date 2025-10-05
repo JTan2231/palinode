@@ -46,3 +46,24 @@ Test Plan (high level)
 
 ---
 
+
+---
+T+10 update — Initial delivery COMPLETE
+
+Delivered:
+- Runtime registry with Create → Exec (sequential) → Status (with history) → Destroy.
+- Error semantics: repeat Destroy returns Gone (no longer silently idempotent).
+- Socket server routes Create/Exec/Destroy/Status; clients (InProcess/Socket) implemented.
+- CLI wired: sandboxctl create/exec/status/destroy.
+
+Acceptance now satisfied for: Create readiness, sequential Exec, Status history, Destroy behavior.
+
+Remaining scope:
+- TTL: enforce and surface TtlExpired consistently across runtime/socket/clients; add tests and CLI messaging.
+- Cancellation API: expose cancel for in-flight Exec with clear outcome (Cancelled) and logs.
+- Registry integration with inventory: power upcoming ListSandboxes with stable ordering and snapshot semantics.
+- Ergonomics: improve error messages for NotFound/ConcurrentExec/Destroyed in CLI output and rustdoc examples.
+
+
+---
+

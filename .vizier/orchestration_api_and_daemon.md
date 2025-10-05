@@ -56,3 +56,20 @@ Acceptance
 
 ---
 
+
+---
+T+10 update — Persistent routing shipped
+
+Completed:
+- UNIX socket server handles RunOnce, Create, Exec, Destroy, Status.
+- Error mapping extended: NotFound, ConcurrentExec, Gone (Destroyed), TtlExpired.
+- Drop guard for socket file; tests cover persistent lifecycle via socket.
+
+Next:
+- Implement ListSandboxes RPC with stable ordering and snapshot semantics; empty/non-empty acceptance.
+- Document wire protocol framing and versioning note in rustdoc.
+- Daemon binary: ensure sandboxd boot path spins the socket server with config/env; add smoke test.
+
+
+---
+
