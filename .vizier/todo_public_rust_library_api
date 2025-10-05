@@ -1,0 +1,17 @@
+
+---
+T+11 update — Add list_sandboxes() and document semantics
+
+API Surface
+- Add list_sandboxes() -> Result<Vec<SandboxSummary>> with stable ordering; summaries include id, phase, created_at, optional descriptor.
+- Document Destroy semantics (repeat -> Gone), TTL expiry (TtlExpired), and cancellation outcome distinct from Timeout.
+
+Acceptance
+- InProcessClient and SocketClient return identical data/order.
+- Doctests for run_once and create/exec/status/destroy/list compile and pass.
+
+Anchors: src/api/client.rs (trait + impls), src/api/mod.rs (types), examples/persistent.rs (update/add example).
+
+
+---
+

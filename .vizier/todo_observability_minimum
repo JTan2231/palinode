@@ -1,0 +1,11 @@
+
+---
+T+11 update — Inventory as observability surface
+
+- Treat ListSandboxes as part of operator observability. Ensure summaries include created_at and last_updated to compute age/uptime.
+- CLI should surface log_path hints and state_dir/log_dir locations in help.
+Acceptance: `sandboxctl list` outputs created_at; `sandboxctl status` shows log_path; docs mention log directory and retention expectations.
+
+
+---
+

@@ -1,0 +1,9 @@
+
+---
+T+11 coda — S1 (ephemeral run_once) remains COMPLETE
+
+- This thread remains closed; follow-on work tracked under S1-P and orchestration/library API TODOs. Ensure rustdoc summarizing run_once semantics is present.
+
+
+---
+

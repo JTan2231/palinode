@@ -1,0 +1,19 @@
+
+---
+T+11 update — Add ListSandboxes RPC and CLI; strengthen error/version story
+
+Scope
+- Implement ListSandboxes request/response with stable ordering (created_at asc or desc; choose and document) and snapshot semantics.
+- Extend CLI with `sandboxctl list` using the socket RPC.
+- Add protocol/version banner exposure (header field or Status field) documented in rustdoc.
+
+Acceptance
+- Daemon returns consistent list; empty list when none exist.
+- CLI prints concise table; supports `--quiet` ids-only.
+- Error mapping: Destroyed -> Gone; TTL expiry -> TtlExpired consistently across routes.
+
+Anchors: src/api/socket.rs, src/bin/sandboxctl.rs, src/daemon/runtime.rs (registry exposure).
+
+
+---
+

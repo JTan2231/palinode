@@ -1,18 +1,19 @@
-SNAPSHOT — palinode (time T+11)
+SNAPSHOT — palinode (time T+12)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
   - api/mod.rs: Request/Response types for RunOnce and persistent lifecycle (Create/Exec/Status/Destroy). ReasonCode includes Gone and TtlExpired. RunOutcome and StatusResponse carry optional log_path; StatusResponse includes recent_executions history.
-  - lib.rs re-exports clients and API; example: examples/run_once.rs demonstrates in-process usage.
+  - lib.rs re-exports clients and API; examples/run_once.rs demonstrates in-process usage; examples/persistent.rs planned.
   - Clients:
     • InProcessClient implements run_once and persistent lifecycle (create/exec_in_sandbox/status/destroy) against the supervisor runtime.
     • SocketClient implements run_once and persistent lifecycle over UNIX socket with framed JSON.
 - Orchestration layer over UNIX socket:
-  - api/socket.rs: SandboxdSocketServer handles RunOnce, Create, Exec, Destroy, Status routing. Error mapping includes NotFound, ConcurrentExec, Destroyed→Gone, TtlExpired. Drop guard cleans up socket file. Parity tests updated for persistent flows.
+  - api/socket.rs: SandboxdSocketServer handles RunOnce, Create, Exec, Destroy, Status routing. Error mapping includes NotFound, ConcurrentExec, Destroyed→Gone, TtlExpired. Drop guard cleans up socket file. ListSandboxes RPC is planned (not yet implemented).
 - Supervisor & runtime behavior:
   - daemon/runtime.rs: Registry of active sandboxes supports Create (returns Ready), sequential Exec with optional cwd and timeout, Status with recent execution history, and Destroy.
     • Phase transitions are logged; run_once path preserved.
     • Destroy: first call transitions to Destroying→Destroyed and removes work dir; repeat destroy returns error (Reason: Gone), no longer silently idempotent.
+    • TTL concept present in types; enforcement and consistent surfacing still pending.
   - daemon/exec.rs: host execution with env, per-exec cwd, concurrent stdout/stderr capture, timeout handling (kill on timeout), and outcome mapping.
   - daemon/config.rs: prepares state/log/work dirs and socket path.
 - Observability:
@@ -20,37 +21,38 @@ CODE STATE
   - metrics.rs: RuntimeMetrics populated with execution/teardown/total durations. Summary writers for run_once and persistent status include log_path and history.
 - Teardown (teardown.rs): removes sandbox work directory for the sandbox being torn down; mounts/cgroups/process cleanup not yet implemented.
 - CLI:
-  - sandboxctl implements subcommands: run-once, create, exec, status, destroy. Supports in-process mode for local testing and socket selection. Outputs include exit/phase, reasons, timings, and log path when available.
+  - sandboxctl implements subcommands: run-once, create, exec, status, destroy. Supports in-process mode for local testing and socket selection. Outputs include exit/phase, reasons, timings, and log path when available. `list` planned.
 - Binaries: sandboxd present (skeleton); socket server used in tests/examples via in-process supervisor.
 
 NARRATIVE STATE
 Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward stronger isolation and inventory/observability. Maintain library-first API with daemon/CLI parity.
 
-Recent Progress (since T+10)
-- Consolidated destroy semantics across docs and tasks: repeated destroy yields Gone.
-- Clarified next increments: TTL expiry behavior surfaced consistently; cancellation affordance; inventory via ListSandboxes; error taxonomy ergonomics.
+Recent Progress (since T+11)
+- Elevated ListSandboxes to near-term priority across daemon, clients, and CLI as part of observability/inventory.
+- Clarified follow-ons: TTL enforcement/surfacing and cancellation API to complement sequential Exec lifecycle.
+- Harmonized Destroy semantics (repeat → Gone) across snapshot and TODOs.
 
 Key Promises vs Current Delivery
 - Ephemeral run_once: Implemented end-to-end with timeout, phase logging, metrics, and teardown. PROMISE MET.
-- Persistent sandbox lifecycle: Implemented (Create, sequential Exec, Status with history, Destroy). Repeat destroy returns Gone. PROMISE LARGELY MET; follow-ups: TTL expiry behavior consistency, cancellation exposure, and inventory visibility.
-- Operator observability/inventory: Per-sandbox logs and timings present. ListSandboxes inventory not yet implemented; CLI list planned.
-- Orchestration API over UNIX socket: RunOnce and persistent actions implemented with structured errors. ListSandboxes planned; consider protocol/version banner.
-- Public Rust Library API parity: run_once and persistent actions available in both clients. Listing API pending.
-- CLI wrapper: Commands for run-once/create/exec/status/destroy implemented. `list` not yet available.
+- Persistent sandbox lifecycle: Implemented (Create, sequential Exec, Status with history, Destroy). Repeat destroy returns Gone. PROMISE LARGELY MET; follow-ups: TTL enforcement/surfacing, cancellation exposure, and inventory visibility.
+- Operator observability/inventory: Per-sandbox logs and timings present. ListSandboxes inventory not yet implemented; CLI list planned. PROMISE PARTIAL.
+- Orchestration API over UNIX socket: RunOnce and persistent actions implemented with structured errors. ListSandboxes planned; consider protocol/version banner. PROMISE PARTIAL.
+- Public Rust Library API parity: run_once and persistent actions available in both clients. Listing API pending. PROMISE PARTIAL.
+- CLI wrapper: Commands for run-once/create/exec/status/destroy implemented. `list` not yet available. PROMISE PARTIAL.
 
 ACTIVE THREADS
-- S1 — MVP Sandbox Lifecycle: Ephemeral run_once COMPLETE at T+7; informs S1-P and observability work.
-- S1-P — Persistent Sandbox Mode: INITIAL DELIVERY COMPLETE (Create/Exec/Status/Destroy with sequential exec, history, and CLI/socket parity). Remaining: TTL expiry surface and tests; cancellation API; ergonomic errors/messages; integrate with ListSandboxes registry view. Priority: Medium-High until inventory lands.
+- S1 — MVP Sandbox Lifecycle: Ephemeral run_once COMPLETE at T+7; closed as a thread, referenced for semantics.
+- S1-P — Persistent Sandbox Mode: INITIAL DELIVERY COMPLETE (Create/Exec/Status/Destroy with sequential exec, history, and CLI/socket parity). Remaining: TTL enforcement/surfacing; cancellation API; integrate ListSandboxes view; error ergonomics. Priority: High until inventory lands.
 - S6 — Orchestration Layer & API: Transport and routing complete for RunOnce and persistent actions; next: ListSandboxes RPC with stable ordering and snapshot semantics; protocol/versioning note in rustdoc; CLI list to consume it.
-- S7 — Observability: Per-sandbox JSONL logs and basic timings shipped; next: enrich metrics (per-phase timings, counters) and surface locations via CLI help; consider Prometheus exposition if already writing metrics files.
-- S9 — Scheduler/SDK Integration: Client trait expanded; examples added; next: stabilize error taxonomy and add list_sandboxes().
-- S10 — Public Rust Library API: Trait extended for persistent lifecycle; add list_sandboxes and rustdoc examples; ensure parity across InProcess/Socket.
+- S7 — Observability: Per-sandbox JSONL logs and basic timings shipped; next: include ListSandboxes summaries (created_at/last_updated) as an operator view; consider Prometheus exposition later.
+- S8 — Teardown & Wipe Invariants: Work dir removal guaranteed; clarify external semantics for Destroy (repeat → Gone). Future: mounts/cgroups/process cleanup once isolation subsystems land.
+- S10 — Public Rust Library API: Trait extended for persistent lifecycle; next: add list_sandboxes and rustdoc examples; ensure parity across InProcess/Socket.
 
 ACCEPTANCE (System-Level)
 - Ephemeral run_once: success/failure/timeout mapping with clean teardown across both clients. CURRENT: satisfied.
 - Persistent sandbox: Create returns sandbox_id and Ready; multiple Execs run sequentially with optional cwd; Status reflects phases and retains recent history; Destroy cleans up and repeat destroy yields Gone. CURRENT: satisfied; follow-ups for TTL and cancellation.
-- ListSandboxes inventory: Library method, socket RPC, and CLI command provide consistent ordered list of sandbox summaries (id, phase, created_at, descriptor). CURRENT: not implemented.
+- ListSandboxes inventory: Library method, socket RPC, and CLI command provide consistent ordered list of sandbox summaries (id, phase, created_at, descriptor). CURRENT: not implemented; designated next.
 - Isolation/policy/resource limits: not implemented (host exec; no cgroups/namespaces yet).
 - Rootfs integrity verification: not implemented.
 - API parity between library and socket: run_once and persistent lifecycle achieved; ListSandboxes pending; CLI list pending.

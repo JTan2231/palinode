@@ -1,0 +1,11 @@
+
+---
+T+11 note — Align with Destroy semantics
+
+- Update invariants to reflect non-idempotent user-visible Destroy (repeat -> Gone) while internal cleanup remains idempotent.
+- Plan reporting for partial teardown once isolation subsystems land (mount/cgroup leaks flagged in Status/List).
+Acceptance: After Destroy, Status/List indicates Gone; repeated Destroy consistently returns Gone over both clients.
+
+
+---
+

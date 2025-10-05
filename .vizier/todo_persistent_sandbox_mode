@@ -1,0 +1,25 @@
+
+---
+T+11 update — Focus on inventory, TTL, and cancellation
+
+Status
+- Create/Exec/Status/Destroy delivered with sequential exec and history. Repeat Destroy returns Gone.
+
+Next Increments (Product level)
+1) TTL expiry semantics (High):
+   - Define per-sandbox TTL set at Create. On expiry, sandbox transitions to Destroyed; subsequent Status/Exec return TtlExpired. CLI surfaces clear message.
+   Acceptance: tests cover TTL before/after Exec; socket and in-process parity.
+2) Cancellation API (High):
+   - Expose cancel for in-flight Exec; outcome reported as Cancelled distinct from Timeout. Status transitions reflect cancellation.
+   Acceptance: invoking cancel ends the process promptly; sandbox remains Ready.
+3) Inventory integration (High):
+   - Power ListSandboxes with registry snapshots. Ensure ordering and snapshot semantics; integrate with CLI `sandboxctl list`.
+   Acceptance: list shows Ready/Running/Finished while sandbox exists; destroyed sandboxes absent by default.
+4) Error ergonomics (Medium):
+   - Refine messages for NotFound vs Gone vs Conflict; add rustdoc examples.
+
+Anchors: src/daemon/runtime.rs (registry, TTL), src/api/mod.rs (ReasonCode::TtlExpired/Cancelled), src/api/socket.rs (routing), src/bin/sandboxctl.rs (list, cancel).
+
+
+---
+
