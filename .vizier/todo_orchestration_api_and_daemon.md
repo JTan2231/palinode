@@ -60,3 +60,22 @@ Next Increments (Product-Level) — aligned with current runtime:
 
 ---
 
+
+---
+Update (T+7): RunOnce over socket COMPLETE; Expand to Status and wire binaries
+
+Progress
+- Length-prefixed JSON over UNIX socket implemented; server delegates RunOnce; client parity tests pass; socket file cleanup confirmed.
+
+Next Increments (Product-Level)
+- Add Status handler on server and client; return NotImplemented for Create/Destroy placeholders for now.
+- Wire binaries:
+  - sandboxd: start server using DaemonConfig; handle shutdown signals; log socket path.
+  - sandboxctl: add `run-once` subcommand invoking SocketClient.
+- Protocol notes: document versioning and ReasonCode mapping in api/mod.rs rustdoc.
+- Operational hardening: set socket file mode/umask guidance; cap concurrent connections; add request read/write timeouts.
+- E2E tests: spawn sandboxd in test, invoke sandboxctl run-once, compare output to InProcessClient.
+
+
+---
+

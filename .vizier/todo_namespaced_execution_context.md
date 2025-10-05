@@ -30,3 +30,11 @@ Anchors
 
 ---
 
+
+---
+Note (T+7): Host-exec still in place; keep contract stable
+- Maintain API/phase semantics so swapping to namespaces/rootfs later is transparent. Add TODO anchors in ns.rs and entry/sandbox_init.rs for planned unshare/pivot_root flow.
+
+
+---
+

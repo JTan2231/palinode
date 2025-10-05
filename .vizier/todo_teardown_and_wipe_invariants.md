@@ -37,3 +37,17 @@ Next Increments (Product-Level) — immediate focus:
 
 ---
 
+
+---
+Update (T+7): Work dir removal guaranteed; broaden checks
+
+Progress
+- TeardownPlan::execute removes work dir idempotently on all paths; validated by tests.
+
+Next Increments
+- Add audit helper asserting work dir absence post-run; use in tests.
+- Prepare extension points for mounts/cgroups/process trees; codify register/unregister contract in teardown.rs comments.
+
+
+---
+

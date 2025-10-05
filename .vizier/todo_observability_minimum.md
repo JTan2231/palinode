@@ -24,3 +24,15 @@ Anchors
 
 ---
 
+
+---
+Update (T+7): Phase logs via tracing present; metrics still defaults
+
+Next Increments
+- JSONL per-sandbox logs (see S7 plan): write to config.log_dir with phase transitions and outcome line.
+- Include basic timings in RunOutcome.metrics (total_runtime, teardown_ms) sourced from runtime hooks.
+- Add a tiny metrics.prom under state_dir with counters total_runs, total_timeouts, total_failures.
+
+
+---
+

@@ -61,3 +61,20 @@ Next Increments (Product-Level) — narrowed to immediate deltas:
 
 ---
 
+
+---
+Update (T+7): Ephemeral run_once MVP COMPLETE
+- SocketClient + server provide end-to-end run_once with parity to InProcessClient.
+- Runtime enforces optional timeout; phases emitted; TeardownPlan removes work dir idempotently.
+- Tests cover success, non-zero exit, timeout, and invalid request propagation across transports.
+
+Resolution
+- Product-level acceptance for S1 (ephemeral run_once) is satisfied per SNAPSHOT T+7.
+- This thread evolves into S1-P (Persistent Sandbox Mode). Further lifecycle work will be tracked under that thread.
+
+Follow-on
+- Close out by adding a short doc note summarizing run_once semantics in api/mod.rs rustdoc.
+
+
+---
+

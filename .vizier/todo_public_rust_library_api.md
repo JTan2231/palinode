@@ -31,3 +31,19 @@ Next Increments (Product-Level)
 
 ---
 
+
+---
+Update (T+7): RunOnce parity achieved; expand surface gradually
+
+Progress
+- Client trait exposes run_once; InProcessClient and SocketClient implement it with matching semantics and ReasonCode mapping.
+
+Next Increments (Product-Level)
+- Add create/status/destroy methods to Client with default NotImplemented errors on SocketClient until server routes exist.
+- Provide examples/run_once.rs demonstrating both clients; ensure cargo example runs.
+- Rustdoc: document timeout and error mapping; include minimal migration guidance as API grows.
+- Tests: unit test for error parity across clients; begin stubbing persistent lifecycle tests (ignored until server support).
+
+
+---
+
