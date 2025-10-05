@@ -12,3 +12,17 @@ Product-Level Acceptance Criteria
 Pointer-Level Anchors
 - Binary: src/bin/sandboxd.rs.
 - Module: src/api.rs for request/response structs and socket server loop.
+
+---
+Update (library-first API alignment)
+
+- Add requirement: Define a shared request/response model used by both the UNIX socket API and the in-crate Rust library surface to guarantee parity.
+- Acceptance Criteria additions:
+  - One canonical type set for create/run_once/destroy exposed publicly; socket messages are encoded forms of these types.
+  - Programmatic calls (in-process) must exhibit identical semantics to socket-mediated calls, including timeouts/cancellation and returned artifacts.
+- Anchor note:
+  - Public types reside in lib crate (e.g., src/lib.rs or src/api/types.rs) and are consumed by both sandboxd and sandboxctl.
+
+
+---
+

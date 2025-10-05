@@ -10,3 +10,18 @@ Product-Level Acceptance Criteria
 
 Pointer-Level Anchors
 - Binaries: src/bin/sandboxctl.rs (CLI); lib crate exposing client API under src/client.rs.
+
+---
+Update (programmatic-first directive)
+
+- Reframe priority: The Rust library is the primary integration surface; the CLI is a thin wrapper over the library API.
+- Acceptance Criteria additions:
+  - CLI subcommands delegate exclusively to the library without bespoke logic.
+  - Provide code examples: using the library to run a command and collect outputs/metrics; parity with CLI flags.
+  - Publish minimal crate docs (README + rustdoc examples) demonstrating programmatic use.
+- Scope note:
+  - Python bindings remain a follow-on after Rust library API is stable; keep interface stable enough for FFI or SDK generation.
+
+
+---
+

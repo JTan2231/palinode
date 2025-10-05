@@ -1,8 +1,7 @@
-SNAPSHOT — palinode (time T)
+SNAPSHOT — palinode (time T+1)
 
 CODE STATE
 - Rust crate with a single binary that prints "Hello, world!" (src/main.rs). No runtime features, no dependencies, no tests. No user-facing API or services exist yet.
-- No filesystem, namespace, cgroup, or policy code is present. No supervisor/orchestrator components implemented.
 
 NARRATIVE STATE
 Primary Objective
@@ -14,12 +13,14 @@ Key Promises vs Current Delivery
 - Promise: Strict containment via namespaces, caps drop, seccomp, and isolated mounts. Delivery: Not implemented.
 - Promise: Resource isolation via cgroups v2 with observable limits and events. Delivery: Not implemented.
 - Promise: Minimal, auditable orchestration API (JSON over UNIX socket/REST) with logs/metrics. Delivery: Not implemented.
-- Promise: No persistence and no host visibility post-teardown. Delivery: Not implemented.
+- Promise: First-class programmatic Rust library API with parity to daemon. Delivery: Not implemented (new priority).
+- Promise: CLI as a thin wrapper over the library for human/operators. Delivery: Not implemented.
 
 Interfaces/Surfaces To Exist (not yet built)
-- Host supervisor daemon ("sandboxd"): long-running root service owning privileged setup and cleanup; exposes a local control API (UNIX socket JSON or REST) to create/run/destroy sandboxes and stream logs/metrics.
+- Public Rust library API (primary surface): stable functions/types for create/run_once/destroy and status/metrics; identical semantics whether used in-process or via daemon.
+- Host supervisor daemon ("sandboxd"): long-running root service owning privileged setup and cleanup; exposes a local control API (UNIX socket JSON or REST) to create/run/destroy sandboxes and stream logs/metrics; uses the shared type model from the library.
+- CLI ("sandboxctl"): thin wrapper delegating to the public library; mirrors library flags and outputs.
 - Init shim inside sandbox ("sandbox_init"): performs policy setup (seccomp, caps drop), mounts proc, and launches the task command.
-- Optional CLI/SDK ("sandboxctl" or language bindings) for schedulers/agents and CI runners.
 
 Assumptions & Constraints
 - Linux host, cgroups v2 available and writable by supervisor. User namespaces available. Kernel features for seccomp-bpf enabled. No kernel exploit resistance beyond policy hardening. Default: network disabled unless explicitly enabled.
@@ -30,14 +31,15 @@ ACTIVE THREADS
 - S3 — Namespaced Execution Context: Unshare mount/PID/user/IPC/UTS/net; pivot_root into prepared rootfs; mount fresh /proc; PID 1 inside sandbox executes launcher. Depends on S2 for rootfs availability.
 - S4 — Policy Enforcement (Inside Namespace): Apply seccomp whitelist, drop all capabilities post-mount, restrict /proc (e.g., hidepid-like), no /sys, minimal /dev. Depends on S3 entry point in sandbox.
 - S5 — Resource Control (cgroups v2): Create per-sandbox subtree with CPU/memory/pids/io limits; monitor cgroup.events for OOM/runaway; feed metrics to supervisor. Integrates with S1 monitor phase.
-- S6 — Orchestration Layer & API: Supervisor daemon implements create/run/destroy and TTL; JSON contract over UNIX socket/REST; returns exit status and captures stdout/err. Depends on S1-S5 to perform work.
+- S6 — Orchestration Layer & API: Supervisor daemon implements create/run/destroy and TTL; JSON contract over UNIX socket/REST; returns exit status and captures stdout/err. Uses shared types from the library to ensure parity. Depends on S1-S5 to perform work.
 - S7 — Observability: Minimal metrics (CPU, memory, exit status) and log streaming; host-persistent logs only under controlled path; optional network tap stub. Consumes data from S5/S6.
 - S8 — Teardown & Wipe Invariants: Ensure killing remaining PIDs, unmounts, cgroup deletion, and tmpfs wipe are idempotent; no persistence or leaked namespaces/mounts. Cross-cuts S1-S6.
-- S9 — Scheduler/SDK Integration: Provide simple client bindings/CLI usable by agents and CI to drive the API. Depends on S6.
+- S9 — Scheduler/SDK Integration: Provide simple client bindings/CLI usable by agents and CI to drive the API. Now library-first; CLI wraps the library.
+- S10 — Public Rust Library API: First-class, programmatic Rust API with parity to daemon and CLI; shared request/response model consumed across surfaces. Unblocks S6 and S9.
 
 ACCEPTANCE (System-Level, to be split across tasks)
 - Given a create+run request with an image tag and command, a sandbox is provisioned fresh, executes the command, and returns exit status and stdout/err. After teardown, no mountpoints/cgroups/processes remain for that sandbox, and no sandbox state persists on host except logs/metadata in the configured path.
 - Inside the sandbox, processes cannot see or affect host FS, PIDs, devices, or network (by default). Attempted disallowed syscalls are denied; capabilities are absent after init.
 - Resource limits are enforced: exceeding memory limit triggers an OOM-kill surfaced to the caller; PID ceiling enforced; CPU quota respected.
 - Rootfs integrity is verified (sha-256) prior to use; overlays apply deterministically; runtime filesystem is tmpfs or equivalent ephemeral overlay.
-- API is deterministic and reproducible: same inputs yield same environment and results (modulo program nondeterminism).
+- API parity and determinism: the public Rust library and the socket API share one canonical type model and semantics; same inputs yield the same results and artifacts regardless of call path (in-process vs socket), modulo program nondeterminism.
