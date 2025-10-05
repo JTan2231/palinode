@@ -1,0 +1,14 @@
+---
+T+13 update — add listing to the public trait
+
+Next:
+- Extend trait with list_sandboxes() -> Result<Vec<SandboxSummary>> with stable ordering by created_at.
+- Implement in both InProcessClient and SocketClient with parity tests.
+- Rustdoc example: create → list → destroy; document ReasonCode::Gone and TtlExpired presence and destroy semantics (repeat = Gone).
+
+Acceptance:
+- Doc tests compile and run; both clients return identical results/order.
+
+
+---
+

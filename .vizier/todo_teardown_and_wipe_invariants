@@ -9,3 +9,9 @@ Acceptance: After Destroy, Status/List indicates Gone; repeated Destroy consiste
 
 ---
 
+---
+T+13 mirror — see teardown_and_wipe_invariants.md; align external Destroy semantics with internal idempotency.
+
+
+---
+

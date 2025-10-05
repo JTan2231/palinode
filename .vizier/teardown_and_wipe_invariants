@@ -1,0 +1,13 @@
+---
+T+13 update — clarify external vs internal idempotency
+
+Notes:
+- External contract: Destroy called twice returns Gone; do not advertise user-visible idempotency.
+- Internal invariant: first destroy guarantees work dir removal; future subsystems (mounts/cgroups/process tree) must register with TeardownPlan when introduced.
+
+Next:
+- Define how partial teardown failures will be reported in Status/List once isolation subsystems land (e.g., flag residuals).
+
+
+---
+

@@ -1,0 +1,15 @@
+---
+T+13 update — tighten remaining scope
+
+Remaining work (Product-level):
+- TTL: enforce expiry with clear ReasonCode::TtlExpired across runtime/socket/clients; add CLI messaging and tests.
+- Cancellation: expose a cancel operation for in-flight Exec with observable Cancelled outcome; ensure sequential exec guarantees remain intact.
+- Inventory: power ListSandboxes from the registry with stable ordering; ensure finished-but-not-destroyed visibility per MVP rules.
+
+Acceptance:
+- TTL expiry transitions to a terminal state visible via Status and List; subsequent Exec returns TtlExpired.
+- Cancelled exec writes logs and returns early; sandbox remains usable for subsequent execs.
+
+
+---
+

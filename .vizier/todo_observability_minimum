@@ -9,3 +9,9 @@ Acceptance: `sandboxctl list` outputs created_at; `sandboxctl status` shows log_
 
 ---
 
+---
+T+13 mirror — see observability_minimum.md; focus on ListSandboxes summaries and CLI view.
+
+
+---
+

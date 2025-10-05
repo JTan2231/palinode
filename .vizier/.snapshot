@@ -1,4 +1,4 @@
-SNAPSHOT — palinode (time T+12)
+SNAPSHOT — palinode (time T+13)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
@@ -8,11 +8,11 @@ CODE STATE
     • InProcessClient implements run_once and persistent lifecycle (create/exec_in_sandbox/status/destroy) against the supervisor runtime.
     • SocketClient implements run_once and persistent lifecycle over UNIX socket with framed JSON.
 - Orchestration layer over UNIX socket:
-  - api/socket.rs: SandboxdSocketServer handles RunOnce, Create, Exec, Destroy, Status routing. Error mapping includes NotFound, ConcurrentExec, Destroyed→Gone, TtlExpired. Drop guard cleans up socket file. ListSandboxes RPC is planned (not yet implemented) with snapshot semantics defined (stable ordering, registry read-lock snapshot).
+  - api/socket.rs: SandboxdSocketServer handles RunOnce, Create, Exec, Destroy, Status routing. Error mapping includes NotFound, ConcurrentExec, Destroyed→Gone, TtlExpired. Drop guard cleans up socket file. ListSandboxes RPC is planned with snapshot semantics defined (stable ordering via created_at, registry read-lock snapshot, empty list instead of error).
 - Supervisor & runtime behavior:
   - daemon/runtime.rs: Registry of active sandboxes supports Create (returns Ready), sequential Exec with optional cwd and timeout, Status with recent execution history, and Destroy.
     • Phase transitions are logged; run_once path preserved.
-    • Destroy: first call transitions to Destroying→Destroyed and removes work dir; repeat destroy returns error (Reason: Gone), no longer silently idempotent.
+    • Destroy: first call transitions to Destroying→Destroyed and removes work dir; repeat destroy returns error (Reason: Gone), not idempotent to callers.
     • TTL concept present in types; enforcement and consistent surfacing still pending.
   - daemon/exec.rs: host execution with env, per-exec cwd, concurrent stdout/stderr capture, timeout handling (kill on timeout), and outcome mapping.
   - daemon/config.rs: prepares state/log/work dirs and socket path.
@@ -28,10 +28,9 @@ NARRATIVE STATE
 Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward stronger isolation and inventory/observability. Maintain library-first API with daemon/CLI parity.
 
-Recent Progress (since T+11)
-- Elevated ListSandboxes to near-term priority across daemon, clients, and CLI as part of observability/inventory; defined snapshot semantics and stable ordering for the RPC.
-- Clarified follow-ons: TTL enforcement/surfacing and cancellation API to complement sequential Exec lifecycle.
-- Harmonized Destroy semantics (repeat → Gone) across snapshot and TODOs.
+Recent Progress (since T+12)
+- Reconfirmed Destroy semantics (repeat → Gone) are implemented consistently across runtime, API, and CLI output.
+- Tightened ListSandboxes acceptance: stable ordering by created_at, true snapshot of registry under read lock, and empty-list behavior when no sandboxes exist.
 
 Key Promises vs Current Delivery
 - Ephemeral run_once: Implemented end-to-end with timeout, phase logging, metrics, and teardown. PROMISE MET.
@@ -52,7 +51,7 @@ ACTIVE THREADS
 ACCEPTANCE (System-Level)
 - Ephemeral run_once: success/failure/timeout mapping with clean teardown across both clients. CURRENT: satisfied.
 - Persistent sandbox: Create returns sandbox_id and Ready; multiple Execs run sequentially with optional cwd; Status reflects phases and retains recent history; Destroy cleans up and repeat destroy yields Gone. CURRENT: satisfied; follow-ups for TTL and cancellation.
-- ListSandboxes inventory: Library method, socket RPC, and CLI command provide consistent ordered list of sandbox summaries (id, phase, created_at, descriptor) with snapshot semantics. CURRENT: not implemented; designated next.
+- ListSandboxes inventory: Library method, socket RPC, and CLI command provide consistent ordered list of sandbox summaries (id, phase, created_at, descriptor) with snapshot semantics and empty-list behavior. CURRENT: not implemented; designated immediate next.
 - Isolation/policy/resource limits: not implemented (host exec; no cgroups/namespaces yet).
 - Rootfs integrity verification: not implemented.
 - API parity between library and socket: run_once and persistent lifecycle achieved; ListSandboxes pending; CLI list pending.

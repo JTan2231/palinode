@@ -1,0 +1,14 @@
+---
+T+13 update — Inventory view via ListSandboxes
+
+Next:
+- Surface ListSandboxes summaries with fields: sandbox_id, phase, created_at, last_updated (optional), descriptor (optional).
+- Ensure CLI `list` prints these and includes log_path in details view (non-table).
+- Consider adding counts (running, ready) to aid operators; defer Prometheus/textfile until after list lands.
+
+Acceptance:
+- After Create/Exec/Destroy flows, `list` and `status` present consistent phases.
+
+
+---
+

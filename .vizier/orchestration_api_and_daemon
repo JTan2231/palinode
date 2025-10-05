@@ -1,0 +1,24 @@
+---
+T+13 update — ListSandboxes tightened and prioritized
+
+Status:
+- Socket server routes RunOnce/Create/Exec/Status/Destroy with structured errors; Drop guard removes socket file.
+
+Next (Product-level):
+- Implement ListSandboxes RPC with:
+  - Stable ordering by created_at ascending.
+  - Snapshot semantics under a registry read lock; non-blocking to Exec/Destroy.
+  - Empty list when no sandboxes exist (no error).
+- Rustdoc: briefly document framing and add a protocol/version banner.
+- CLI: `sandboxctl list` consumes the RPC and prints a concise table (id, phase, created_at, descriptor when present).
+
+Acceptance:
+- End-to-end via SocketClient and InProcessClient returns identical sets and ordering for the same state.
+- Manual smoke: create two sandboxes; list shows both; destroy; list empty.
+
+Notes:
+- Keep internal representation open; acceptance is about observable behavior only.
+
+
+---
+
