@@ -5,9 +5,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::api::{
-    AckResponse, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
-    ListSandboxesRequest, RunRequest, SandboxListResponse, SandboxRequest, SandboxResponse,
-    StatusRequest,
+    AckResponse, CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse,
+    ExecInSandboxRequest, ListSandboxesRequest, RunRequest, SandboxListResponse, SandboxRequest,
+    SandboxResponse, StatusRequest,
 };
 use crate::daemon::supervisor::{SandboxSupervisor, SupervisorError};
 use crate::util::result::{PalinodeError, PalinodeResult};
@@ -94,6 +94,7 @@ async fn handle_connection(
         SandboxRequest::Destroy(destroy) => handle_destroy(supervisor.clone(), destroy).await,
         SandboxRequest::Status(status) => handle_status(supervisor.clone(), status).await,
         SandboxRequest::ListSandboxes(list) => handle_list(supervisor.clone(), list).await,
+        SandboxRequest::Cancel(cancel) => handle_cancel(supervisor.clone(), cancel).await,
     };
 
     let response_bytes = serde_json::to_vec(&response)?;
@@ -152,6 +153,16 @@ async fn handle_status(
     }
 }
 
+async fn handle_cancel(
+    supervisor: Arc<SandboxSupervisor>,
+    request: CancelSandboxRequest,
+) -> SandboxResponse {
+    match supervisor.cancel(request).await {
+        Ok(outcome) => SandboxResponse::Exec(outcome),
+        Err(err) => SandboxResponse::Error(supervisor_error_to_response(err)),
+    }
+}
+
 async fn handle_list(
     supervisor: Arc<SandboxSupervisor>,
     request: ListSandboxesRequest,
@@ -196,8 +207,8 @@ mod tests {
     use super::*;
     use crate::api::client::{Client, InProcessClient, SocketClient};
     use crate::api::{
-        CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-        ReasonCode, SandboxPhase, StatusRequest,
+        CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest,
+        ListSandboxesRequest, ReasonCode, SandboxPhase, StatusRequest,
     };
     use crate::daemon::config::DaemonConfig;
     use std::io::ErrorKind;
@@ -556,6 +567,74 @@ mod tests {
             PalinodeError::Reasoned { reason, .. } => assert_eq!(reason, ReasonCode::TtlExpired),
             other => panic!("unexpected error: {other:?}"),
         }
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn cancel_inflight_exec_via_socket() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor);
+        let server_task = spawn_server(server);
+
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let exec_client = SocketClient::new(&config.socket_path);
+        let cancel_client = SocketClient::new(&config.socket_path);
+
+        let status = exec_client
+            .create(CreateSandboxRequest {
+                image: "busybox:latest".into(),
+                limits: Default::default(),
+                ttl_secs: Some(60),
+                policy: Default::default(),
+            })
+            .await
+            .expect("create should succeed");
+
+        let sandbox_id = status.sandbox_id;
+        let exec_request = ExecInSandboxRequest {
+            sandbox_id,
+            command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+            environment: Vec::new(),
+            timeout_secs: Some(30),
+            cwd: None,
+        };
+
+        let (exec_res, cancel_res) =
+            tokio::join!(exec_client.exec_in_sandbox(exec_request), async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                cancel_client
+                    .cancel(CancelSandboxRequest { sandbox_id })
+                    .await
+            });
+
+        let exec_outcome = exec_res.expect("exec should resolve");
+        let cancel_outcome = cancel_res.expect("cancel should succeed");
+
+        assert_eq!(exec_outcome.reason, Some(ReasonCode::Cancelled));
+        assert_eq!(cancel_outcome.reason, Some(ReasonCode::Cancelled));
+
+        let cleanup_client = SocketClient::new(&config.socket_path);
+        cleanup_client
+            .destroy(DestroySandboxRequest {
+                sandbox_id,
+                reason: Some("cancel test".into()),
+            })
+            .await
+            .expect("destroy should succeed");
 
         server_task.abort();
         let _ = server_task.await;

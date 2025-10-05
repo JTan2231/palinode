@@ -1,15 +1,14 @@
 use std::sync::Arc;
 
-use thiserror::Error;
-use tokio::sync::RwLock;
-
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-    RunOutcome, RunRequest, SandboxId, SandboxPhase, SandboxSummary, StatusRequest, StatusResponse,
+    CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest,
+    ListSandboxesRequest, RunOutcome, RunRequest, SandboxId, SandboxPhase, SandboxSummary,
+    StatusRequest, StatusResponse,
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::runtime::{RuntimeError, SupervisorRuntime};
 use crate::util::result::PalinodeError;
+use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SupervisorError {
@@ -33,12 +32,12 @@ pub enum SupervisorEvent {
 #[derive(Clone)]
 pub struct SandboxSupervisor {
     config: DaemonConfig,
-    runtime: Arc<RwLock<SupervisorRuntime>>,
+    runtime: Arc<SupervisorRuntime>,
 }
 
 impl SandboxSupervisor {
     pub fn new(config: DaemonConfig) -> Self {
-        let runtime = Arc::new(RwLock::new(SupervisorRuntime::new(config.clone())));
+        let runtime = Arc::new(SupervisorRuntime::new(config.clone()));
 
         SandboxSupervisor { config, runtime }
     }
@@ -48,8 +47,7 @@ impl SandboxSupervisor {
     }
 
     pub async fn run_once(&self, request: RunRequest) -> Result<RunOutcome, SupervisorError> {
-        let runtime = self.runtime.read().await;
-        let outcome = runtime.execute(request).await?;
+        let outcome = self.runtime.execute(request).await?;
         Ok(outcome)
     }
 
@@ -57,8 +55,7 @@ impl SandboxSupervisor {
         &self,
         request: CreateSandboxRequest,
     ) -> Result<StatusResponse, SupervisorError> {
-        let mut runtime = self.runtime.write().await;
-        let status = runtime.create(request).await?;
+        let status = self.runtime.create(request).await?;
         Ok(status)
     }
 
@@ -66,20 +63,17 @@ impl SandboxSupervisor {
         &self,
         request: ExecInSandboxRequest,
     ) -> Result<RunOutcome, SupervisorError> {
-        let mut runtime = self.runtime.write().await;
-        let outcome = runtime.exec_in_sandbox(request).await?;
+        let outcome = self.runtime.exec_in_sandbox(request).await?;
         Ok(outcome)
     }
 
     pub async fn destroy(&self, request: DestroySandboxRequest) -> Result<(), SupervisorError> {
-        let mut runtime = self.runtime.write().await;
-        runtime.destroy(request).await?;
+        self.runtime.destroy(request).await?;
         Ok(())
     }
 
     pub async fn status(&self, request: StatusRequest) -> Result<StatusResponse, SupervisorError> {
-        let mut runtime = self.runtime.write().await;
-        let status = runtime.status(request).await?;
+        let status = self.runtime.status(request).await?;
         Ok(status)
     }
 
@@ -87,9 +81,16 @@ impl SandboxSupervisor {
         &self,
         request: ListSandboxesRequest,
     ) -> Result<Vec<SandboxSummary>, SupervisorError> {
-        let mut runtime = self.runtime.write().await;
-        let sandboxes = runtime.list_sandboxes(request).await?;
+        let sandboxes = self.runtime.list_sandboxes(request).await?;
         Ok(sandboxes)
+    }
+
+    pub async fn cancel(
+        &self,
+        request: CancelSandboxRequest,
+    ) -> Result<RunOutcome, SupervisorError> {
+        let outcome = self.runtime.cancel(request).await?;
+        Ok(outcome)
     }
 }
 

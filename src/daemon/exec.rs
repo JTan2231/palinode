@@ -1,10 +1,13 @@
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::time::Duration;
 
 use std::process::Stdio;
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use crate::api::RunRequest;
 
@@ -17,6 +20,8 @@ pub enum ExecError {
         #[source]
         source: std::io::Error,
     },
+    #[error("command cancelled by caller")]
+    Cancelled { stdout: String, stderr: String },
     #[error("failed while waiting for command: {source}")]
     Wait {
         #[source]
@@ -61,6 +66,7 @@ impl Executor {
         sandbox_root: &Path,
         cwd: Option<&Path>,
         timeout: Option<Duration>,
+        cancel: Option<CancellationToken>,
     ) -> Result<ExecutionResult, ExecError> {
         if request.command.is_empty() {
             return Err(ExecError::MissingCommand);
@@ -103,39 +109,74 @@ impl Executor {
             Ok::<Vec<u8>, std::io::Error>(buf)
         });
 
-        let status = if let Some(timeout) = timeout {
-            match tokio::time::timeout(timeout, child.wait()).await {
-                Ok(status) => status.map_err(|source| ExecError::Wait { source })?,
-                Err(_) => {
-                    if let Err(source) = child.start_kill() {
-                        return Err(ExecError::Wait { source });
-                    }
-                    let _ = child
-                        .wait()
-                        .await
-                        .map_err(|source| ExecError::Wait { source })?;
+        let timeout_duration = timeout;
+        let mut wait_future = Box::pin(child.wait());
+        let has_timeout = timeout_duration.is_some();
+        let mut timeout_future: Pin<Box<dyn Future<Output = ()> + Send>> = match timeout_duration {
+            Some(duration) => Box::pin(tokio::time::sleep(duration)),
+            None => Box::pin(std::future::pending()),
+        };
+        let has_cancel = cancel.is_some();
+        let mut cancel_future: Pin<Box<dyn Future<Output = ()> + Send>> = match cancel {
+            Some(token) => Box::pin(async move {
+                token.cancelled().await;
+            }),
+            None => Box::pin(std::future::pending()),
+        };
 
-                    let stdout = stdout_task
-                        .await
-                        .map_err(|source| ExecError::Join { source })?
-                        .map_err(|source| ExecError::Capture { source })?;
-                    let stderr = stderr_task
-                        .await
-                        .map_err(|source| ExecError::Join { source })?
-                        .map_err(|source| ExecError::Capture { source })?;
-
-                    return Err(ExecError::TimedOut {
-                        timeout,
-                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    });
-                }
+        let status = tokio::select! {
+            status = &mut wait_future => {
+                status.map_err(|source| ExecError::Wait { source })?
             }
-        } else {
-            child
-                .wait()
-                .await
-                .map_err(|source| ExecError::Wait { source })?
+            _ = timeout_future.as_mut(), if has_timeout => {
+                drop(wait_future);
+                if let Err(source) = child.start_kill() {
+                    return Err(ExecError::Wait { source });
+                }
+                let _ = child
+                    .wait()
+                    .await
+                    .map_err(|source| ExecError::Wait { source })?;
+
+                let stdout = stdout_task
+                    .await
+                    .map_err(|source| ExecError::Join { source })?
+                    .map_err(|source| ExecError::Capture { source })?;
+                let stderr = stderr_task
+                    .await
+                    .map_err(|source| ExecError::Join { source })?
+                    .map_err(|source| ExecError::Capture { source })?;
+
+                return Err(ExecError::TimedOut {
+                    timeout: timeout_duration.expect("timeout guard"),
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                });
+            }
+            _ = cancel_future.as_mut(), if has_cancel => {
+                drop(wait_future);
+                if let Err(source) = child.start_kill() {
+                    return Err(ExecError::Wait { source });
+                }
+                let _ = child
+                    .wait()
+                    .await
+                    .map_err(|source| ExecError::Wait { source })?;
+
+                let stdout = stdout_task
+                    .await
+                    .map_err(|source| ExecError::Join { source })?
+                    .map_err(|source| ExecError::Capture { source })?;
+                let stderr = stderr_task
+                    .await
+                    .map_err(|source| ExecError::Join { source })?
+                    .map_err(|source| ExecError::Capture { source })?;
+
+                return Err(ExecError::Cancelled {
+                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                });
+            }
         };
 
         let stdout = stdout_task

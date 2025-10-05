@@ -7,9 +7,9 @@ use tokio::net::UnixStream;
 use tokio::sync::Mutex;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-    RunOutcome, RunRequest, SandboxListResponse, SandboxRequest, SandboxResponse, SandboxSummary,
-    StatusRequest, StatusResponse,
+    CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest,
+    ListSandboxesRequest, RunOutcome, RunRequest, SandboxListResponse, SandboxRequest,
+    SandboxResponse, SandboxSummary, StatusRequest, StatusResponse,
 };
 use crate::daemon::supervisor::SandboxSupervisor;
 use crate::util::result::{PalinodeError, PalinodeResult};
@@ -22,6 +22,7 @@ pub trait Client: Send + Sync {
     async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome>;
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()>;
     async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse>;
+    async fn cancel(&self, request: CancelSandboxRequest) -> PalinodeResult<RunOutcome>;
     /// Retrieve sandboxes ordered by creation time (newest first). When
     /// `request.include_destroyed` is `false` only active sandboxes are
     /// returned.
@@ -122,6 +123,17 @@ impl Client for SocketClient {
         let request = SandboxRequest::Status(request);
         match self.send_request(&request).await? {
             SandboxResponse::Status(status) => Ok(status),
+            SandboxResponse::Error(err) => Err(err.into()),
+            other => Err(PalinodeError::Message(format!(
+                "unexpected response from daemon: {other:?}"
+            ))),
+        }
+    }
+
+    async fn cancel(&self, request: CancelSandboxRequest) -> PalinodeResult<RunOutcome> {
+        let request = SandboxRequest::Cancel(request);
+        match self.send_request(&request).await? {
+            SandboxResponse::Exec(outcome) => Ok(outcome),
             SandboxResponse::Error(err) => Err(err.into()),
             other => Err(PalinodeError::Message(format!(
                 "unexpected response from daemon: {other:?}"
@@ -280,5 +292,11 @@ impl Client for InProcessClient {
         let _guard = self.state.lock().await;
         let sandboxes = self.supervisor.list_sandboxes(request).await?;
         Ok(sandboxes)
+    }
+
+    async fn cancel(&self, request: CancelSandboxRequest) -> PalinodeResult<RunOutcome> {
+        let _guard = self.state.lock().await;
+        let outcome = self.supervisor.cancel(request).await?;
+        Ok(outcome)
     }
 }

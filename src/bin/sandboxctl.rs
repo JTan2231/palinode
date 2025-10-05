@@ -4,9 +4,9 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use palinode::api::client::{Client, InProcessClient, SocketClient};
 use palinode::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-    ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxSummary, StatusRequest,
-    StatusResponse,
+    CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest,
+    ListSandboxesRequest, ResourceLimits, RunOutcome, RunRequest, SandboxId, SandboxSummary,
+    StatusRequest, StatusResponse,
 };
 use palinode::daemon::config::DaemonConfig;
 use palinode::daemon::SandboxSupervisor;
@@ -42,6 +42,8 @@ enum Command {
     Destroy(DestroyArgs),
     #[command(name = "list", about = "List active sandboxes")]
     List(ListArgs),
+    #[command(name = "cancel", about = "Cancel an in-flight sandbox command")]
+    Cancel(CancelArgs),
 }
 
 #[derive(Args, Clone, Default)]
@@ -137,6 +139,12 @@ struct DestroyArgs {
     reason: Option<String>,
 }
 
+#[derive(Args, Clone)]
+struct CancelArgs {
+    #[arg(value_name = "SANDBOX_ID")]
+    sandbox: SandboxId,
+}
+
 #[derive(Args, Clone, Default)]
 struct ListArgs {
     /// Include destroyed sandboxes in the output.
@@ -173,6 +181,7 @@ async fn run(cli: Cli) -> PalinodeResult<()> {
         Command::Status(args) => handle_status(&client, args).await?,
         Command::Destroy(args) => handle_destroy(&client, args).await?,
         Command::List(args) => handle_list(&client, args).await?,
+        Command::Cancel(args) => handle_cancel(&client, args).await?,
     }
 
     Ok(())
@@ -255,6 +264,17 @@ async fn handle_destroy(client: &Arc<dyn Client>, args: DestroyArgs) -> Palinode
         })
         .await?;
     println!("sandbox {} destroyed", args.sandbox);
+    Ok(())
+}
+
+async fn handle_cancel(client: &Arc<dyn Client>, args: CancelArgs) -> PalinodeResult<()> {
+    let outcome = client
+        .cancel(CancelSandboxRequest {
+            sandbox_id: args.sandbox,
+        })
+        .await?;
+    println!("cancelled sandbox command in {}", args.sandbox);
+    print_run_outcome(&outcome);
     Ok(())
 }
 

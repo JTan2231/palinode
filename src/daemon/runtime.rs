@@ -1,15 +1,18 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use thiserror::Error;
 use tokio::fs;
+use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 
 use crate::api::{
-    CreateSandboxRequest, DestroySandboxRequest, ErrorResponse, ExecInSandboxRequest,
-    ListSandboxesRequest, PolicyHints, ReasonCode, ResourceLimits, RunOutcome, RunRequest,
-    SandboxId, SandboxPhase, SandboxSummary, StatusRequest, StatusResponse,
+    CancelSandboxRequest, CreateSandboxRequest, DestroySandboxRequest, ErrorResponse,
+    ExecInSandboxRequest, ListSandboxesRequest, PolicyHints, ReasonCode, ResourceLimits,
+    RunOutcome, RunRequest, SandboxId, SandboxPhase, SandboxSummary, StatusRequest, StatusResponse,
 };
 use crate::daemon::config::DaemonConfig;
 use crate::daemon::exec::{ExecError, ExecutionResult, Executor};
@@ -42,14 +45,20 @@ pub enum RuntimeError {
     Destroyed(SandboxId),
     #[error("sandbox {0} TTL expired")]
     TtlExpired(SandboxId),
+    #[error("sandbox {0} is not running a command")]
+    NotRunning(SandboxId),
 }
 
 pub struct SupervisorRuntime {
     config: DaemonConfig,
     executor: Executor,
-    active: HashMap<SandboxId, PersistentSandbox>,
-    prometheus: PrometheusCounters,
+    state: Mutex<RuntimeState>,
+    prometheus: Arc<PrometheusCounters>,
     prometheus_path: PathBuf,
+}
+
+struct RuntimeState {
+    active: HashMap<SandboxId, PersistentSandbox>,
 }
 
 impl SupervisorRuntime {
@@ -58,8 +67,10 @@ impl SupervisorRuntime {
         SupervisorRuntime {
             config,
             executor: Executor::new(),
-            active: HashMap::new(),
-            prometheus: PrometheusCounters::default(),
+            state: Mutex::new(RuntimeState {
+                active: HashMap::new(),
+            }),
+            prometheus: Arc::new(PrometheusCounters::default()),
             prometheus_path,
         }
     }
@@ -94,7 +105,7 @@ impl SupervisorRuntime {
         let timeout = request.timeout_secs.map(Duration::from_secs);
         let execution = self
             .executor
-            .run(&request, &sandbox_root, None, timeout)
+            .run(&request, &sandbox_root, None, timeout, None)
             .await;
         let exec_end = Instant::now();
 
@@ -151,6 +162,23 @@ impl SupervisorRuntime {
                 self.record_prometheus(sandbox_id, &outcome);
                 Ok(outcome)
             }
+            Err(ExecError::Cancelled { stdout, stderr }) => {
+                let mut outcome =
+                    self.build_cancelled_outcome(sandbox_id, stdout, stderr, log_path.clone());
+                outcome.metrics = metrics.clone();
+                if let Some(log) = &logger {
+                    if let Err(err) = log.log_exec_outcome(&outcome) {
+                        tracing::warn!(
+                            sandbox_id = %sandbox_id,
+                            error = %err,
+                            "failed to record cancelled outcome"
+                        );
+                    }
+                }
+                self.persist_run_summary(SandboxPhase::Finished, &outcome);
+                self.record_prometheus(sandbox_id, &outcome);
+                Ok(outcome)
+            }
             Err(ExecError::Spawn { source }) => {
                 let mut outcome = self.build_spawn_failure_outcome(
                     sandbox_id,
@@ -203,7 +231,7 @@ impl SupervisorRuntime {
     }
 
     pub async fn create(
-        &mut self,
+        &self,
         request: CreateSandboxRequest,
     ) -> Result<StatusResponse, RuntimeError> {
         self.purge_expired_sandboxes().await?;
@@ -238,7 +266,11 @@ impl SupervisorRuntime {
 
         self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
         let status = sandbox.status_response();
-        self.active.insert(sandbox_id, sandbox);
+
+        {
+            let mut state = self.state.lock().await;
+            state.active.insert(sandbox_id, sandbox);
+        }
 
         if let Err(err) = write_persistent_summary(&metrics_path, &status) {
             tracing::warn!(
@@ -252,34 +284,36 @@ impl SupervisorRuntime {
     }
 
     pub async fn exec_in_sandbox(
-        &mut self,
+        &self,
         request: ExecInSandboxRequest,
     ) -> Result<RunOutcome, RuntimeError> {
         let sandbox_id = request.sandbox_id;
         let expired = self.purge_expired_sandboxes().await?;
-        if expired.contains(&sandbox_id) || self.is_ttl_expired(&sandbox_id) {
+        if expired.contains(&sandbox_id) {
             return Err(RuntimeError::TtlExpired(sandbox_id));
         }
-        let logger = self
-            .active
-            .get(&sandbox_id)
-            .and_then(|sandbox| sandbox.log.clone());
-        let overall_start = Instant::now();
-        let exec_ctx = {
-            let sandbox = self
+
+        let (exec_ctx, logger) = {
+            let mut state = self.state.lock().await;
+            let sandbox = state
                 .active
                 .get_mut(&sandbox_id)
                 .ok_or(RuntimeError::NotFound(sandbox_id))?;
-            sandbox.begin_exec(
+            let logger = sandbox.log.clone();
+            let ctx = sandbox.begin_exec(
                 request.command,
                 request.environment,
                 request.timeout_secs,
                 request.cwd,
-            )?
+            )?;
+            (ctx, logger)
         };
+
         self.record_phase(&sandbox_id, SandboxPhase::ExecRunning, logger.as_ref());
 
+        let overall_start = Instant::now();
         let timeout = exec_ctx.run_request.timeout_secs.map(Duration::from_secs);
+        let cancel_token = Some(exec_ctx.cancel_token.clone());
         let exec_start = Instant::now();
         let execution = self
             .executor
@@ -288,6 +322,7 @@ impl SupervisorRuntime {
                 &exec_ctx.sandbox_root,
                 exec_ctx.cwd.as_deref(),
                 timeout,
+                cancel_token,
             )
             .await;
         let exec_end = Instant::now();
@@ -308,7 +343,8 @@ impl SupervisorRuntime {
                 let mut outcome = self.build_outcome(sandbox_id, result, log_path.clone());
                 outcome.metrics = metrics.clone();
                 {
-                    let sandbox = self
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
                         .active
                         .get_mut(&sandbox_id)
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
@@ -323,13 +359,30 @@ impl SupervisorRuntime {
                     self.build_timeout_outcome(sandbox_id, stdout, stderr, log_path.clone());
                 outcome.metrics = metrics.clone();
                 {
-                    let sandbox = self
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
                         .active
                         .get_mut(&sandbox_id)
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
                     sandbox.record_execution(outcome.clone(), SandboxPhase::ExecTimedOut);
                 }
                 self.record_phase(&sandbox_id, SandboxPhase::ExecTimedOut, logger.as_ref());
+                self.record_prometheus(sandbox_id, &outcome);
+                Ok(outcome)
+            }
+            Err(ExecError::Cancelled { stdout, stderr }) => {
+                let mut outcome =
+                    self.build_cancelled_outcome(sandbox_id, stdout, stderr, log_path.clone());
+                outcome.metrics = metrics.clone();
+                {
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
+                        .active
+                        .get_mut(&sandbox_id)
+                        .ok_or(RuntimeError::NotFound(sandbox_id))?;
+                    sandbox.record_execution(outcome.clone(), SandboxPhase::Ready);
+                }
+                self.record_phase(&sandbox_id, SandboxPhase::Ready, logger.as_ref());
                 self.record_prometheus(sandbox_id, &outcome);
                 Ok(outcome)
             }
@@ -341,7 +394,8 @@ impl SupervisorRuntime {
                 );
                 outcome.metrics = metrics.clone();
                 {
-                    let sandbox = self
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
                         .active
                         .get_mut(&sandbox_id)
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
@@ -353,7 +407,8 @@ impl SupervisorRuntime {
             }
             Err(ExecError::MissingCommand) => {
                 {
-                    let sandbox = self
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
                         .active
                         .get_mut(&sandbox_id)
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
@@ -376,7 +431,8 @@ impl SupervisorRuntime {
             | Err(err @ ExecError::Capture { .. })
             | Err(err @ ExecError::Join { .. }) => {
                 {
-                    let sandbox = self
+                    let mut state = self.state.lock().await;
+                    let sandbox = state
                         .active
                         .get_mut(&sandbox_id)
                         .ok_or(RuntimeError::NotFound(sandbox_id))?;
@@ -397,90 +453,165 @@ impl SupervisorRuntime {
         }
     }
 
-    pub async fn destroy(&mut self, request: DestroySandboxRequest) -> Result<(), RuntimeError> {
+    pub async fn destroy(&self, request: DestroySandboxRequest) -> Result<(), RuntimeError> {
         let sandbox_id = request.sandbox_id;
         let expired = self.purge_expired_sandboxes().await?;
-        if expired.contains(&sandbox_id) || self.is_ttl_expired(&sandbox_id) {
+        if expired.contains(&sandbox_id) {
             return Err(RuntimeError::TtlExpired(sandbox_id));
         }
 
-        let logger = self
-            .active
-            .get(&sandbox_id)
-            .and_then(|sandbox| sandbox.log.clone());
-        let already_destroyed = {
-            let sandbox = self
+        let (logger, active_exec) = {
+            let mut state = self.state.lock().await;
+            let sandbox = state
                 .active
                 .get_mut(&sandbox_id)
                 .ok_or(RuntimeError::NotFound(sandbox_id))?;
-            if sandbox.destroyed {
-                true
-            } else {
-                sandbox.phase = SandboxPhase::Destroying;
-                sandbox.is_running = false;
-                false
+            if sandbox.ttl_expired || sandbox.has_ttl_expired() {
+                sandbox.ttl_expired = true;
+                return Err(RuntimeError::TtlExpired(sandbox_id));
             }
+            if sandbox.destroyed {
+                return Err(RuntimeError::Destroyed(sandbox_id));
+            }
+            sandbox.phase = SandboxPhase::Destroying;
+            sandbox.is_running = false;
+            let logger = sandbox.log.clone();
+            let active = sandbox.cancel_active_execution();
+            (logger, active)
         };
-        if already_destroyed {
-            return Err(RuntimeError::Destroyed(sandbox_id));
+
+        if let Some(active) = active_exec {
+            active.wait_for_completion().await;
         }
+
         self.record_phase(&sandbox_id, SandboxPhase::Destroying, logger.as_ref());
 
         let teardown_plan = TeardownPlan::new(self.config.work_dir.clone());
         teardown_plan.execute(sandbox_id).await?;
 
-        if let Some(sandbox) = self.active.get_mut(&sandbox_id) {
-            sandbox.mark_destroyed(request.reason.clone());
+        {
+            let mut state = self.state.lock().await;
+            if let Some(sandbox) = state.active.get_mut(&sandbox_id) {
+                sandbox.mark_destroyed(request.reason.clone());
+            }
         }
+
         self.record_phase(&sandbox_id, SandboxPhase::Destroyed, logger.as_ref());
         Ok(())
     }
 
-    pub async fn status(&mut self, request: StatusRequest) -> Result<StatusResponse, RuntimeError> {
+    pub async fn status(&self, request: StatusRequest) -> Result<StatusResponse, RuntimeError> {
+        let sandbox_id = request.sandbox_id;
         let expired = self.purge_expired_sandboxes().await?;
-        if expired.contains(&request.sandbox_id) || self.is_ttl_expired(&request.sandbox_id) {
-            return Err(RuntimeError::TtlExpired(request.sandbox_id));
+        if expired.contains(&sandbox_id) {
+            return Err(RuntimeError::TtlExpired(sandbox_id));
         }
 
-        let sandbox = self
+        let state = self.state.lock().await;
+        let sandbox = state
             .active
-            .get(&request.sandbox_id)
-            .ok_or(RuntimeError::NotFound(request.sandbox_id))?;
+            .get(&sandbox_id)
+            .ok_or(RuntimeError::NotFound(sandbox_id))?;
+        if sandbox.ttl_expired || sandbox.has_ttl_expired() {
+            return Err(RuntimeError::TtlExpired(sandbox_id));
+        }
         Ok(sandbox.status_response())
     }
 
+    pub async fn cancel(&self, request: CancelSandboxRequest) -> Result<RunOutcome, RuntimeError> {
+        let sandbox_id = request.sandbox_id;
+        let expired = self.purge_expired_sandboxes().await?;
+        if expired.contains(&sandbox_id) {
+            return Err(RuntimeError::TtlExpired(sandbox_id));
+        }
+
+        let (active_exec, logger) = {
+            let mut state = self.state.lock().await;
+            let sandbox = state
+                .active
+                .get_mut(&sandbox_id)
+                .ok_or(RuntimeError::NotFound(sandbox_id))?;
+            if sandbox.ttl_expired || sandbox.has_ttl_expired() {
+                sandbox.ttl_expired = true;
+                return Err(RuntimeError::TtlExpired(sandbox_id));
+            }
+            if sandbox.destroyed {
+                return Err(RuntimeError::Destroyed(sandbox_id));
+            }
+            let exec = sandbox
+                .active_execution()
+                .ok_or(RuntimeError::NotRunning(sandbox_id))?;
+            let logger = sandbox.log.clone();
+            (exec, logger)
+        };
+
+        active_exec.request_cancel();
+        if let Some(log) = &logger {
+            if let Err(err) = log.log_error(ReasonCode::Cancelled, "cancel requested") {
+                tracing::warn!(
+                    sandbox_id = %sandbox_id,
+                    error = %err,
+                    "failed to record cancel request"
+                );
+            }
+        }
+        active_exec.wait_for_completion().await;
+
+        let outcome = {
+            let state = self.state.lock().await;
+            let sandbox = state
+                .active
+                .get(&sandbox_id)
+                .ok_or(RuntimeError::NotFound(sandbox_id))?;
+            sandbox
+                .recent_executions
+                .back()
+                .cloned()
+                .ok_or(RuntimeError::NotRunning(sandbox_id))?
+        };
+
+        Ok(outcome)
+    }
+
     pub async fn list_sandboxes(
-        &mut self,
+        &self,
         request: ListSandboxesRequest,
     ) -> Result<Vec<SandboxSummary>, RuntimeError> {
         self.purge_expired_sandboxes().await?;
 
-        let mut sandboxes: Vec<&PersistentSandbox> = self
-            .active
-            .values()
-            .filter(|sandbox| request.include_destroyed || !sandbox.destroyed)
-            .collect();
+        let summaries = {
+            let state = self.state.lock().await;
+            let mut sandboxes: Vec<&PersistentSandbox> = state
+                .active
+                .values()
+                .filter(|sandbox| request.include_destroyed || !sandbox.destroyed)
+                .collect();
 
-        sandboxes.sort_by_key(|sandbox| Reverse(sandbox.created_at_instant));
+            sandboxes.sort_by_key(|sandbox| Reverse(sandbox.created_at_instant));
+            sandboxes
+                .into_iter()
+                .map(PersistentSandbox::summary)
+                .collect::<Vec<_>>()
+        };
 
-        Ok(sandboxes
-            .into_iter()
-            .map(PersistentSandbox::summary)
-            .collect())
+        Ok(summaries)
     }
 
-    async fn purge_expired_sandboxes(&mut self) -> Result<Vec<SandboxId>, RuntimeError> {
-        let expired: Vec<SandboxId> = self
-            .active
-            .iter()
-            .filter_map(|(id, sandbox)| {
-                if !sandbox.destroyed && sandbox.has_ttl_expired() {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .collect();
+    async fn purge_expired_sandboxes(&self) -> Result<Vec<SandboxId>, RuntimeError> {
+        let expired: Vec<SandboxId> = {
+            let state = self.state.lock().await;
+            state
+                .active
+                .iter()
+                .filter_map(|(id, sandbox)| {
+                    if !sandbox.destroyed && sandbox.has_ttl_expired() {
+                        Some(*id)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
 
         for sandbox_id in &expired {
             self.expire_sandbox(*sandbox_id).await?;
@@ -489,18 +620,21 @@ impl SupervisorRuntime {
         Ok(expired)
     }
 
-    async fn expire_sandbox(&mut self, sandbox_id: SandboxId) -> Result<(), RuntimeError> {
-        let (logger, already_destroyed) = {
-            let sandbox = self
+    async fn expire_sandbox(&self, sandbox_id: SandboxId) -> Result<(), RuntimeError> {
+        let (logger, already_destroyed, active_exec) = {
+            let mut state = self.state.lock().await;
+            let sandbox = state
                 .active
                 .get_mut(&sandbox_id)
                 .ok_or(RuntimeError::NotFound(sandbox_id))?;
             if sandbox.destroyed {
-                (sandbox.log.clone(), true)
+                (sandbox.log.clone(), true, None)
             } else {
                 sandbox.phase = SandboxPhase::Destroying;
                 sandbox.is_running = false;
-                (sandbox.log.clone(), false)
+                let logger = sandbox.log.clone();
+                let active = sandbox.cancel_active_execution();
+                (logger, false, active)
             }
         };
 
@@ -508,25 +642,25 @@ impl SupervisorRuntime {
             return Ok(());
         }
 
+        if let Some(active) = active_exec {
+            active.wait_for_completion().await;
+        }
+
         self.record_phase(&sandbox_id, SandboxPhase::Destroying, logger.as_ref());
 
         let teardown_plan = TeardownPlan::new(self.config.work_dir.clone());
         teardown_plan.execute(sandbox_id).await?;
 
-        if let Some(sandbox) = self.active.get_mut(&sandbox_id) {
-            sandbox.mark_destroyed(Some(TTL_EXPIRED_REASON.to_string()));
-            sandbox.ttl_expired = true;
+        {
+            let mut state = self.state.lock().await;
+            if let Some(sandbox) = state.active.get_mut(&sandbox_id) {
+                sandbox.mark_destroyed(Some(TTL_EXPIRED_REASON.to_string()));
+                sandbox.ttl_expired = true;
+            }
         }
 
         self.record_phase(&sandbox_id, SandboxPhase::Destroyed, logger.as_ref());
         Ok(())
-    }
-
-    fn is_ttl_expired(&self, sandbox_id: &SandboxId) -> bool {
-        self.active
-            .get(sandbox_id)
-            .map(|sandbox| sandbox.ttl_expired)
-            .unwrap_or(false)
     }
 
     fn sandbox_root_path(&self, sandbox_id: &SandboxId) -> PathBuf {
@@ -574,6 +708,24 @@ impl SupervisorRuntime {
             stdout,
             stderr,
             reason: Some(ReasonCode::Timeout),
+            metrics: RuntimeMetrics::default(),
+            log_path,
+        }
+    }
+
+    fn build_cancelled_outcome(
+        &self,
+        sandbox_id: SandboxId,
+        stdout: String,
+        stderr: String,
+        log_path: Option<String>,
+    ) -> RunOutcome {
+        RunOutcome {
+            sandbox_id,
+            exit_code: None,
+            stdout,
+            stderr,
+            reason: Some(ReasonCode::Cancelled),
             metrics: RuntimeMetrics::default(),
             log_path,
         }
@@ -696,6 +848,11 @@ impl From<RuntimeError> for ErrorResponse {
                 reason: ReasonCode::TtlExpired,
                 message: format!("sandbox {id} ttl expired"),
             },
+            RuntimeError::NotRunning(id) => ErrorResponse {
+                sandbox_id: Some(id),
+                reason: ReasonCode::ExecFailed,
+                message: format!("sandbox {id} is not running a command"),
+            },
         }
     }
 }
@@ -723,12 +880,45 @@ struct PersistentSandbox {
     destroyed: bool,
     ttl_expired: bool,
     recent_executions: VecDeque<RunOutcome>,
+    active_exec: Option<ActiveExecution>,
 }
 
 struct ExecContext {
     run_request: RunRequest,
     sandbox_root: PathBuf,
     cwd: Option<PathBuf>,
+    cancel_token: CancellationToken,
+}
+
+#[derive(Clone)]
+struct ActiveExecution {
+    token: CancellationToken,
+    completion: Arc<Notify>,
+}
+
+impl ActiveExecution {
+    fn new() -> Self {
+        ActiveExecution {
+            token: CancellationToken::new(),
+            completion: Arc::new(Notify::new()),
+        }
+    }
+
+    fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+
+    fn request_cancel(&self) {
+        self.token.cancel();
+    }
+
+    async fn wait_for_completion(&self) {
+        self.completion.notified().await;
+    }
+
+    fn notify_completion(&self) {
+        self.completion.notify_waiters();
+    }
 }
 
 impl PersistentSandbox {
@@ -758,6 +948,7 @@ impl PersistentSandbox {
             destroyed: false,
             ttl_expired: false,
             recent_executions: VecDeque::new(),
+            active_exec: None,
         }
     }
 
@@ -811,12 +1002,16 @@ impl PersistentSandbox {
 
         self.is_running = true;
         self.phase = SandboxPhase::ExecRunning;
+        let active = ActiveExecution::new();
+        let cancel_token = active.token();
+        self.active_exec = Some(active);
         self.persist_status();
 
         Ok(ExecContext {
             run_request,
             sandbox_root: self.work_dir.clone(),
             cwd: cwd_path,
+            cancel_token,
         })
     }
 
@@ -836,6 +1031,7 @@ impl PersistentSandbox {
         self.recent_executions.push_back(outcome);
         self.phase = phase;
         self.is_running = false;
+        self.finish_active();
         self.persist_status();
     }
 
@@ -844,6 +1040,7 @@ impl PersistentSandbox {
         if !self.destroyed {
             self.phase = SandboxPhase::Ready;
         }
+        self.finish_active();
         self.persist_status();
     }
 
@@ -851,6 +1048,7 @@ impl PersistentSandbox {
         self.destroyed = true;
         self.is_running = false;
         self.phase = SandboxPhase::Destroyed;
+        self.finish_active();
         if let Some(log) = &self.log {
             if let Err(err) = log.log_destroy(reason.as_deref()) {
                 tracing::warn!(
@@ -861,6 +1059,25 @@ impl PersistentSandbox {
             }
         }
         self.persist_status();
+    }
+
+    fn finish_active(&mut self) {
+        if let Some(active) = self.active_exec.take() {
+            active.notify_completion();
+        }
+    }
+
+    fn cancel_active_execution(&mut self) -> Option<ActiveExecution> {
+        if let Some(active) = &self.active_exec {
+            active.request_cancel();
+            Some(active.clone())
+        } else {
+            None
+        }
+    }
+
+    fn active_execution(&self) -> Option<ActiveExecution> {
+        self.active_exec.clone()
     }
 
     fn persist_status(&self) {
@@ -1118,7 +1335,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_returns_ready_status() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1146,7 +1363,7 @@ mod tests {
 
     #[tokio::test]
     async fn exec_in_sandbox_runs_command_and_updates_history() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1195,7 +1412,7 @@ mod tests {
 
     #[tokio::test]
     async fn destroy_returns_gone_on_repeat() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1232,7 +1449,7 @@ mod tests {
 
     #[tokio::test]
     async fn ttl_expiry_destroys_sandbox_and_blocks_operations() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1297,7 +1514,7 @@ mod tests {
 
     #[tokio::test]
     async fn persistent_lifecycle_writes_logs_and_metrics() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1375,7 +1592,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_sandboxes_returns_active_entries_newest_first() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let first = runtime
             .create(CreateSandboxRequest {
                 image: "image:first".into(),
@@ -1414,7 +1631,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_sandboxes_can_include_destroyed_entries() {
-        let (mut runtime, config) = setup_runtime().await;
+        let (runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
                 image: "busybox:latest".into(),
@@ -1454,6 +1671,53 @@ mod tests {
             "destroyed sandbox included when requested"
         );
         assert_eq!(list_all[0].phase, SandboxPhase::Destroyed);
+
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn cancel_inflight_exec_returns_cancelled_outcome() {
+        let (runtime, config) = setup_runtime().await;
+        let status = runtime
+            .create(CreateSandboxRequest {
+                image: "busybox:latest".into(),
+                limits: Default::default(),
+                ttl_secs: Some(10),
+                policy: Default::default(),
+            })
+            .await
+            .expect("create should succeed");
+
+        let sandbox_id = status.sandbox_id;
+        let exec_request = ExecInSandboxRequest {
+            sandbox_id,
+            command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+            environment: Vec::new(),
+            timeout_secs: Some(30),
+            cwd: None,
+        };
+
+        let (exec_res, cancel_res) = tokio::join!(runtime.exec_in_sandbox(exec_request), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            runtime.cancel(CancelSandboxRequest { sandbox_id }).await
+        });
+
+        let exec_outcome = exec_res.expect("exec should resolve");
+        let cancel_outcome = cancel_res.expect("cancel should succeed");
+
+        assert_eq!(exec_outcome.reason, Some(ReasonCode::Cancelled));
+        assert_eq!(cancel_outcome.reason, Some(ReasonCode::Cancelled));
+        assert_eq!(exec_outcome.sandbox_id, sandbox_id);
+        assert_eq!(cancel_outcome.sandbox_id, sandbox_id);
+        assert!(exec_outcome.exit_code.is_none());
+
+        runtime
+            .destroy(DestroySandboxRequest {
+                sandbox_id,
+                reason: Some("cancellation test".into()),
+            })
+            .await
+            .expect("destroy should succeed");
 
         cleanup(&config).await;
     }

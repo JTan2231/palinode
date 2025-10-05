@@ -35,6 +35,7 @@ pub enum SandboxRequest {
     Exec(ExecInSandboxRequest),
     Destroy(DestroySandboxRequest),
     Status(StatusRequest),
+    Cancel(CancelSandboxRequest),
     ListSandboxes(ListSandboxesRequest),
 }
 
@@ -68,6 +69,11 @@ pub struct DestroySandboxRequest {
     pub sandbox_id: SandboxId,
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelSandboxRequest {
+    pub sandbox_id: SandboxId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
