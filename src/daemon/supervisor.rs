@@ -35,10 +35,9 @@ pub struct SandboxSupervisor {
 
 impl SandboxSupervisor {
     pub fn new(config: DaemonConfig) -> Self {
-        SandboxSupervisor {
-            config,
-            runtime: Arc::new(RwLock::new(SupervisorRuntime::new())),
-        }
+        let runtime = Arc::new(RwLock::new(SupervisorRuntime::new(config.clone())));
+
+        SandboxSupervisor { config, runtime }
     }
 
     pub fn config(&self) -> &DaemonConfig {
