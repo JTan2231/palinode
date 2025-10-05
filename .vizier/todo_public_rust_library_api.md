@@ -16,3 +16,18 @@ Pointer-Level Anchors
 
 Trade Space (kept open)
 - Whether the library talks to a local daemon or performs orchestration in-process is an internal choice; behavior must be identical from the caller’s perspective.
+Update (T+2): lib.rs re-exports types and clients; InProcessClient::run_once delegates to supervisor stub. create/destroy/status are unimplemented.
+
+Next Increments (Product-Level)
+- Stabilize Client trait semantics:
+  - Define behavior for timeouts, cancellations, and error mapping to ReasonCode. Acceptance: documented rustdoc and unit tests assert mapping.
+- Implement create/destroy/status in InProcessClient:
+  - Acceptance: round-trip create returns StatusResponse with Preparing/Running phases; destroy tears down and returns Ack.
+- Examples:
+  - Add examples/run_once.rs demonstrating typical usage; Acceptance: cargo run --example run_once executes and prints outcome.
+- Docs:
+  - Add README and module-level docs explaining library-first usage and parity with socket client.
+
+
+---
+

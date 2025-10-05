@@ -21,3 +21,24 @@ Pointer-Level Anchors
 Trade Space
 - Implementation in Rust vs Go — stick with Rust given crate.
 - JSON-over-UNIX vs REST — start with JSON-over-UNIX for local control, leave REST for later.
+Update (T+2): Library-first skeleton present. SupervisorRuntime::execute returns a stub RunOutcome; no real lifecycle yet. Align acceptance to current surfaces and define next increments.
+
+Next Increments (Product-Level)
+- Wire namespaced exec into runtime.execute:
+  - When run_once invoked via InProcessClient, create sandbox id, transition phases (preparing→launching→running→teardown→finished), and execute command inside isolated namespaces using prepared rootfs. Acceptance: stdout/err and real exit code returned.
+- Teardown path invocation:
+  - After process exit or timeout, call teardown module to unmount proc/rootfs, reap PIDs, and remove cgroup subtree; acceptance: post-run audit finds no residual mounts or cgroup paths.
+- Timeout & cancel semantics:
+  - Respect RunRequest.timeout_secs; acceptance: process receives termination, result surfaces ReasonCode::Timeout, invariants upheld.
+- Metrics sampling minimal set:
+  - Populate RuntimeMetrics from cgroup sampling during run and at exit; acceptance: non-zero cpu_time_ns or memory_current_bytes when workload does work.
+
+Anchors
+- daemon/runtime.rs (execute)
+- teardown.rs (teardown entry)
+- cgroups.rs (sampling/attach hooks)
+- ns.rs + entry/sandbox_init.rs (launch)
+
+
+---
+

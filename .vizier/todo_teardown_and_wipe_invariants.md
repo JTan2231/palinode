@@ -10,3 +10,17 @@ Product-Level Acceptance Criteria
 
 Pointer-Level Anchors
 - Module: src/teardown.rs invoked by supervisor on normal exit and timeout/cancel paths.
+Update (T+2): teardown.rs exists but unused; no audit utilities.
+
+Next Increments (Product-Level)
+- Teardown orchestration:
+  - Provide a single entry that kills remaining PIDs, unmounts mounts, detaches namespaces if needed, and deletes cgroups and temp dirs. Acceptance: safe to call multiple times; returns Ok if already clean.
+- Post-run audit:
+  - Implement an audit check that validates no mounts/cgroups/processes remain for sandbox id. Acceptance: audit returns clean immediately post-run.
+
+Anchors
+- src/teardown.rs (API)
+- daemon/runtime.rs (call sites)
+
+---
+

@@ -26,3 +26,24 @@ Update (library-first API alignment)
 
 ---
 
+Update (T+2): Shared API types are in place under api/mod.rs; socket server stub exists (api/socket.rs). SocketClient transport returns not_implemented; no JSON handling or request loop.
+
+Next Increments (Product-Level)
+- Socket protocol MVP:
+  - Implement a simple length-prefixed JSON RPC over UNIX socket using the canonical SandboxRequest/SandboxResponse types. Acceptance: sandboxctl can run_once via socket and receive a RunOutcome matching InProcessClient semantics.
+- Daemon request loop:
+  - sandboxd listens on configured socket, spawns per-connection handlers, validates requests, delegates to supervisor, and returns responses. Acceptance: concurrent run_once calls work; errors return ErrorResponse with ReasonCode.
+- Parity checks:
+  - Ensure responses from socket path equal library path for identical inputs. Acceptance: tests comparing RunOutcome structs for equality (modulo timestamps).
+- Graceful shutdown & socket lifecycle:
+  - Daemon cleans up stale socket on start and on exit; Acceptance: restarting sandboxd rebinds without manual cleanup.
+
+Anchors
+- api/socket.rs (server)
+- api/client.rs (SocketClient::send_request)
+- src/bin/sandboxd.rs (daemon main)
+- src/bin/sandboxctl.rs (CLI using SocketClient)
+
+
+---
+

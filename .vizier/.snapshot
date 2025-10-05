@@ -1,45 +1,46 @@
-SNAPSHOT — palinode (time T+1)
+SNAPSHOT — palinode (time T+2)
 
 CODE STATE
-- Rust crate with a single binary that prints "Hello, world!" (src/main.rs). No runtime features, no dependencies, no tests. No user-facing API or services exist yet.
+- Public Rust library surface exists with shared API types and clients:
+  - api/mod.rs defines SandboxRequest/Response, Run/Create/Destroy/Status types, ResourceLimits, PolicyHints, ReasonCode, SandboxPhase, and SandboxId.
+  - lib.rs re-exports public client traits/types and error/result and metrics.
+  - Client implementations: InProcessClient (wired to SandboxSupervisor for run_once) and SocketClient (transport is a stub; returns not_implemented).
+- Supervisor & runtime skeleton:
+  - daemon/supervisor.rs wires a DaemonConfig and a SupervisorRuntime; exposes run_once that calls runtime.execute.
+  - daemon/runtime.rs implements execute(request) stub that returns a synthesized RunOutcome printing the requested command and image; no isolation yet.
+  - daemon/config.rs prepares state/log/work directories and socket path (defaults under temp/palinode or PALINODE_STATE_DIR override).
+  - api/socket.rs contains SandboxdSocketServer with a stub run() logging startup; no request handling yet.
+- Metrics struct (metrics.rs) defined and included in RunOutcome; currently populated with defaults.
+- Module placeholders for future subsystems exist (ns.rs, policy.rs, cgroups.rs, rootfs.rs, entry/sandbox_init.rs, teardown.rs, logging.rs, util/*), but no functional isolation/resource enforcement yet.
+- Binaries present per tree (src/bin/sandboxd.rs, src/bin/sandboxctl.rs), contents not yet reviewed in this snapshot; behavior assumed stub/incomplete.
 
 NARRATIVE STATE
 Primary Objective
-- Build an automated, ephemeral, namespace-based sandbox framework for autonomous code execution on Linux hosts that emphasizes: ephemerality, containment, reproducibility, observability, and composability.
-- Security envelope assumes no kernel zero-days; focus on policy correctness and deterministic lifecycle.
+- Deliver an ephemeral, namespace-based sandbox framework with deterministic lifecycle, strong containment, and observable resource control. Library-first API with parity to daemon/CLI.
 
 Key Promises vs Current Delivery
-- Promise: Deterministic sandbox lifecycle (provision → execute → teardown → wipe). Delivery: Not implemented (hello-world only).
-- Promise: Strict containment via namespaces, caps drop, seccomp, and isolated mounts. Delivery: Not implemented.
-- Promise: Resource isolation via cgroups v2 with observable limits and events. Delivery: Not implemented.
-- Promise: Minimal, auditable orchestration API (JSON over UNIX socket/REST) with logs/metrics. Delivery: Not implemented.
-- Promise: First-class programmatic Rust library API with parity to daemon. Delivery: Not implemented (new priority).
-- Promise: CLI as a thin wrapper over the library for human/operators. Delivery: Not implemented.
+- Deterministic sandbox lifecycle (provision → execute → teardown → wipe): Partially scaffolded; runtime returns a stub RunOutcome; no real lifecycle.
+- Strict containment (namespaces, caps drop, seccomp, mounts): Not implemented; modules exist as placeholders.
+- Resource isolation (cgroups v2) with observable limits/events: Not implemented; module placeholder exists.
+- Orchestration API over UNIX socket with logs/metrics: Types and socket server stub exist; no transport handling.
+- Public Rust library API with parity: Types and client trait exist; InProcessClient supports run_once by delegating to supervisor; other methods unimplemented. Parity not yet achieved.
+- CLI wrapper: Binary present; parity to be ensured later.
 
-Interfaces/Surfaces To Exist (not yet built)
-- Public Rust library API (primary surface): stable functions/types for create/run_once/destroy and status/metrics; identical semantics whether used in-process or via daemon.
-- Host supervisor daemon ("sandboxd"): long-running root service owning privileged setup and cleanup; exposes a local control API (UNIX socket JSON or REST) to create/run/destroy sandboxes and stream logs/metrics; uses the shared type model from the library.
-- CLI ("sandboxctl"): thin wrapper delegating to the public library; mirrors library flags and outputs.
-- Init shim inside sandbox ("sandbox_init"): performs policy setup (seccomp, caps drop), mounts proc, and launches the task command.
+ACTIVE THREADS (updated)
+- S1 — MVP Sandbox Lifecycle: Supervisor+Runtime path exists but execute() is a stub. Next: integrate real namespaced exec, rootfs prep, and teardown.
+- S2 — RootFS Template & Verification: rootfs.rs exists; verification/prep not yet implemented.
+- S3 — Namespaced Execution Context: ns.rs and entry/sandbox_init.rs exist; no unshare/pivot_root yet.
+- S4 — Policy Enforcement (Inside Namespace): policy.rs placeholder; no seccomp/caps logic yet.
+- S5 — Resource Control (cgroups v2): cgroups.rs placeholder; no enforcement/sampling yet.
+- S6 — Orchestration Layer & API: Shared request/response types are defined; socket server skeleton exists; SocketClient transport unimplemented.
+- S7 — Observability: RuntimeMetrics type defined and included in RunOutcome; sampling/log streaming not wired.
+- S8 — Teardown & Wipe Invariants: teardown.rs placeholder; not yet invoked.
+- S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending library parity.
+- S10 — Public Rust Library API: lib surface re-exports types and clients; InProcessClient run_once works against stub runtime; remaining methods TODO; examples/tests not present.
 
-Assumptions & Constraints
-- Linux host, cgroups v2 available and writable by supervisor. User namespaces available. Kernel features for seccomp-bpf enabled. No kernel exploit resistance beyond policy hardening. Default: network disabled unless explicitly enabled.
-
-ACTIVE THREADS
-- S1 — MVP Sandbox Lifecycle: Deliver create → run → monitor → teardown with deterministic, ephemeral behavior. Depends on current code baseline (no features) and will introduce new daemon/API surface.
-- S2 — RootFS Template & Verification: Provide verified base images (tarball) with optional overlays, cloned to tmpfs/overlay per sandbox; immutable after verification. Depends on S1 for lifecycle integration.
-- S3 — Namespaced Execution Context: Unshare mount/PID/user/IPC/UTS/net; pivot_root into prepared rootfs; mount fresh /proc; PID 1 inside sandbox executes launcher. Depends on S2 for rootfs availability.
-- S4 — Policy Enforcement (Inside Namespace): Apply seccomp whitelist, drop all capabilities post-mount, restrict /proc (e.g., hidepid-like), no /sys, minimal /dev. Depends on S3 entry point in sandbox.
-- S5 — Resource Control (cgroups v2): Create per-sandbox subtree with CPU/memory/pids/io limits; monitor cgroup.events for OOM/runaway; feed metrics to supervisor. Integrates with S1 monitor phase.
-- S6 — Orchestration Layer & API: Supervisor daemon implements create/run/destroy and TTL; JSON contract over UNIX socket/REST; returns exit status and captures stdout/err. Uses shared types from the library to ensure parity. Depends on S1-S5 to perform work.
-- S7 — Observability: Minimal metrics (CPU, memory, exit status) and log streaming; host-persistent logs only under controlled path; optional network tap stub. Consumes data from S5/S6.
-- S8 — Teardown & Wipe Invariants: Ensure killing remaining PIDs, unmounts, cgroup deletion, and tmpfs wipe are idempotent; no persistence or leaked namespaces/mounts. Cross-cuts S1-S6.
-- S9 — Scheduler/SDK Integration: Provide simple client bindings/CLI usable by agents and CI to drive the API. Now library-first; CLI wraps the library.
-- S10 — Public Rust Library API: First-class, programmatic Rust API with parity to daemon and CLI; shared request/response model consumed across surfaces. Unblocks S6 and S9.
-
-ACCEPTANCE (System-Level, to be split across tasks)
-- Given a create+run request with an image tag and command, a sandbox is provisioned fresh, executes the command, and returns exit status and stdout/err. After teardown, no mountpoints/cgroups/processes remain for that sandbox, and no sandbox state persists on host except logs/metadata in the configured path.
-- Inside the sandbox, processes cannot see or affect host FS, PIDs, devices, or network (by default). Attempted disallowed syscalls are denied; capabilities are absent after init.
-- Resource limits are enforced: exceeding memory limit triggers an OOM-kill surfaced to the caller; PID ceiling enforced; CPU quota respected.
-- Rootfs integrity is verified (sha-256) prior to use; overlays apply deterministically; runtime filesystem is tmpfs or equivalent ephemeral overlay.
-- API parity and determinism: the public Rust library and the socket API share one canonical type model and semantics; same inputs yield the same results and artifacts regardless of call path (in-process vs socket), modulo program nondeterminism.
+ACCEPTANCE (System-Level; unchanged but annotated with current gaps)
+- End-to-end run_once should produce exit status and stdout/err with no residual state; CURRENT: returns stubbed success text, no isolation/teardown.
+- Inside-sandbox isolation and policy; CURRENT: not implemented.
+- Resource limits and events; CURRENT: not implemented; metrics defaulted.
+- Rootfs integrity verification; CURRENT: not implemented.
+- API parity between library and socket; CURRENT: types aligned, transport unimplemented; library-only run_once path available via InProcessClient.

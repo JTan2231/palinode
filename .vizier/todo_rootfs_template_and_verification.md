@@ -17,3 +17,17 @@ Pointer-Level Anchors
 Trade Space
 - BusyBox/Alpine base; we will start with BusyBox static rootfs for footprint and expand.
 - tmpfs vs overlayfs: prefer tmpfs for pure ephemeral with a copy-on-write overlay if we need base sharing.
+Update (T+2): rootfs.rs module present; no verification or preparation implemented.
+
+Next Increments (Product-Level)
+- Verify and prepare:
+  - Given image tag, verify sha-256 and prepare tmpfs/overlay root at work_dir/sandboxes/<id>. Acceptance: failure surfaces ReasonCode::ImageVerifyFailed or RootfsPrepareFailed with message.
+- Seal rootfs:
+  - Ensure no setuid and minimal device nodes; mount options set to nodev,nosuid,noexec where applicable. Acceptance: attempts to elevate fail.
+
+Anchors
+- src/rootfs.rs (prepare_rootfs, seal_rootfs)
+- daemon/config.rs (work_dir)
+
+---
+

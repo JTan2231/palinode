@@ -15,3 +15,18 @@ Pointer-Level Anchors
 
 Acceptance Notes
 - ps from inside shows only sandbox processes; from host, processes are contained and labeled by cgroup.
+Update (T+2): ns.rs and entry/sandbox_init.rs exist; no unshare/pivot_root executed; exec.rs is a stub.
+
+Next Increments (Product-Level)
+- Namespace setup and launch:
+  - Unshare user/pid/mount/ipc/uts/net; map root inside; pivot_root to prepared root; mount /proc; launch sandbox_init as PID 1 which then execs workload. Acceptance: real exit code/stdout/err from the workload observed.
+- Network default off:
+  - Ensure no external network access; loopback down. Acceptance: outbound connections fail by default unless policy allows.
+
+Anchors
+- src/ns.rs (orchestration)
+- src/entry/sandbox_init.rs (PID 1)
+- src/daemon/exec.rs (invocation)
+
+---
+

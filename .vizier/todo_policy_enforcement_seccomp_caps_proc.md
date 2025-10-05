@@ -12,3 +12,17 @@ Product-Level Acceptance Criteria
 Pointer-Level Anchors
 - Module: src/policy.rs and code within sandbox_init.
 - Configurable policy level via supervisor config, but MVP can hardcode a safe set.
+Update (T+2): policy.rs present; no seccomp/caps configured; /proc policy absent.
+
+Next Increments (Product-Level)
+- Apply policy in PID 1 before exec:
+  - Drop all capabilities, apply a basic seccomp whitelist, and mount /proc with restricted visibility; do not mount /sys. Acceptance: disallowed syscalls are blocked; capability checks fail inside sandbox.
+- Config surface:
+  - Respect PolicyHints in RunRequest (allow_network, privileged) to toggle policy. Acceptance: privileged=false is default and strict; privileged=true bypasses seccomp/caps for debugging only.
+
+Anchors
+- src/policy.rs (helpers)
+- src/entry/sandbox_init.rs (application point)
+
+---
+

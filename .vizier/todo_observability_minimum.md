@@ -7,3 +7,20 @@ Product-Level Acceptance Criteria
 - Supervisor emits structured logs per sandbox id (JSON lines) including lifecycle milestones, resource samples, and exit disposition.
 - Expose metrics via an optional /metrics endpoint or a file under /var/lib/sandboxd/metrics.prom for Prometheus scraping.
 - Include cgroup memory.current/peak, cpu.stat, throttling, and exit status in run_once response.
+Update (T+2): RuntimeMetrics struct exists; logging subsystem placeholder present. No structured logs or export.
+
+Next Increments (Product-Level)
+- Structured per-sandbox logs:
+  - Emit JSONL logs for lifecycle phases, limit applications, exec start/exit, and teardown outcome. Acceptance: log file per sandbox id under configured log_dir.
+- Metrics in responses and on-disk:
+  - Include sampled metrics in RunOutcome and write a summary metrics.json alongside logs. Acceptance: file contains cpu/memory/io stats.
+- Optional Prometheus exposure (deferred OK):
+  - Write a cumulative metrics.prom under state_dir for scraping. Acceptance: basic counters and gauges appear.
+
+Anchors
+- logging.rs (emitter)
+- metrics.rs (structs)
+- daemon/supervisor.rs (log hooks)
+
+---
+

@@ -25,3 +25,20 @@ Update (programmatic-first directive)
 
 ---
 
+Update (T+2): Client trait and SocketClient/InProcessClient exist; socket transport not implemented; CLI binary present but not wired.
+
+Next Increments (Product-Level)
+- CLI uses library exclusively:
+  - sandboxctl run delegates to Client::run_once via SocketClient by default, with a flag to use InProcessClient for testing. Acceptance: CLI prints stdout/stderr and exit code; propagates ReasonCode on error.
+- SDK ergonomics:
+  - Provide minimal high-level helpers (builder-style RunRequest). Acceptance: concise code in examples.
+- End-to-end example:
+  - Documented example driving the daemon via socket. Acceptance: works in CI once daemon implemented.
+
+Anchors
+- src/bin/sandboxctl.rs (CLI)
+- src/api/client.rs (clients)
+- examples/ (new)
+
+---
+
