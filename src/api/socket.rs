@@ -197,7 +197,7 @@ mod tests {
     use crate::api::client::{Client, InProcessClient, SocketClient};
     use crate::api::{
         CreateSandboxRequest, DestroySandboxRequest, ExecInSandboxRequest, ListSandboxesRequest,
-        SandboxPhase, StatusRequest,
+        ReasonCode, SandboxPhase, StatusRequest,
     };
     use crate::daemon::config::DaemonConfig;
     use std::io::ErrorKind;
@@ -464,8 +464,8 @@ mod tests {
 
         assert_eq!(socket_list, inprocess_list, "list parity expected");
         assert_eq!(socket_list.len(), 2, "both sandboxes should appear");
-        assert_eq!(socket_list[0].sandbox_id, first.sandbox_id);
-        assert_eq!(socket_list[1].sandbox_id, second.sandbox_id);
+        assert_eq!(socket_list[0].sandbox_id, second.sandbox_id);
+        assert_eq!(socket_list[1].sandbox_id, first.sandbox_id);
 
         socket_client
             .destroy(DestroySandboxRequest {
@@ -489,7 +489,73 @@ mod tests {
             .await
             .expect("list with destroyed should succeed");
         assert_eq!(include_destroyed.len(), 2);
-        assert_eq!(include_destroyed[0].phase, SandboxPhase::Destroyed);
+        assert_eq!(include_destroyed[0].sandbox_id, second.sandbox_id);
+        assert_eq!(include_destroyed[1].phase, SandboxPhase::Destroyed);
+
+        server_task.abort();
+        let _ = server_task.await;
+        cleanup(&config).await;
+    }
+
+    #[tokio::test]
+    async fn ttl_expiry_propagates_reason_over_socket() {
+        let (supervisor, config) = setup_supervisor().await;
+        let server = SandboxdSocketServer::new(config.socket_path.clone(), supervisor);
+        let server_task = spawn_server(server);
+
+        if !wait_for_socket(&config.socket_path).await {
+            match server_task.await {
+                Ok(Err(PalinodeError::Io(err))) if err.kind() == ErrorKind::PermissionDenied => {
+                    eprintln!("skipping unix socket test due to sandbox restrictions: {err}");
+                    cleanup(&config).await;
+                    return;
+                }
+                Ok(result) => panic!("server exited before socket was ready: {result:?}"),
+                Err(join_err) => panic!("server task join error: {join_err}"),
+            }
+        }
+
+        let socket_client = SocketClient::new(&config.socket_path);
+
+        let status = socket_client
+            .create(CreateSandboxRequest {
+                image: "image:ttl".into(),
+                limits: Default::default(),
+                ttl_secs: Some(1),
+                policy: Default::default(),
+            })
+            .await
+            .expect("create should succeed");
+
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+
+        let exec_err = socket_client
+            .exec_in_sandbox(ExecInSandboxRequest {
+                sandbox_id: status.sandbox_id,
+                command: vec!["/bin/sh".into(), "-c".into(), "echo ttl".into()],
+                environment: Vec::new(),
+                timeout_secs: Some(1),
+                cwd: None,
+            })
+            .await
+            .expect_err("exec after ttl should fail");
+
+        match exec_err {
+            PalinodeError::Reasoned { reason, .. } => assert_eq!(reason, ReasonCode::TtlExpired),
+            other => panic!("unexpected error: {other:?}"),
+        }
+
+        let status_err = socket_client
+            .status(StatusRequest {
+                sandbox_id: status.sandbox_id,
+            })
+            .await
+            .expect_err("status after ttl should fail");
+
+        match status_err {
+            PalinodeError::Reasoned { reason, .. } => assert_eq!(reason, ReasonCode::TtlExpired),
+            other => panic!("unexpected error: {other:?}"),
+        }
 
         server_task.abort();
         let _ = server_task.await;

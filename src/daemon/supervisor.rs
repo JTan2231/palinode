@@ -78,8 +78,8 @@ impl SandboxSupervisor {
     }
 
     pub async fn status(&self, request: StatusRequest) -> Result<StatusResponse, SupervisorError> {
-        let runtime = self.runtime.read().await;
-        let status = runtime.status(request)?;
+        let mut runtime = self.runtime.write().await;
+        let status = runtime.status(request).await?;
         Ok(status)
     }
 
@@ -87,8 +87,9 @@ impl SandboxSupervisor {
         &self,
         request: ListSandboxesRequest,
     ) -> Result<Vec<SandboxSummary>, SupervisorError> {
-        let runtime = self.runtime.read().await;
-        Ok(runtime.list_sandboxes(request))
+        let mut runtime = self.runtime.write().await;
+        let sandboxes = runtime.list_sandboxes(request).await?;
+        Ok(sandboxes)
     }
 }
 

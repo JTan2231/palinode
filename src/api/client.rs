@@ -22,7 +22,7 @@ pub trait Client: Send + Sync {
     async fn exec_in_sandbox(&self, request: ExecInSandboxRequest) -> PalinodeResult<RunOutcome>;
     async fn destroy(&self, request: DestroySandboxRequest) -> PalinodeResult<()>;
     async fn status(&self, request: StatusRequest) -> PalinodeResult<StatusResponse>;
-    /// Retrieve sandboxes ordered by creation time. When
+    /// Retrieve sandboxes ordered by creation time (newest first). When
     /// `request.include_destroyed` is `false` only active sandboxes are
     /// returned.
     async fn list_sandboxes(

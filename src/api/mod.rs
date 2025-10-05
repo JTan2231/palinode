@@ -90,8 +90,8 @@ pub struct StatusRequest {
 /// Parameters controlling the behaviour of [`Client::list_sandboxes`](crate::api::client::Client::list_sandboxes).
 ///
 /// By default only active sandboxes are returned, ordered by their creation
-/// time. Setting `include_destroyed` retains destroyed entries in the same
-/// deterministic order.
+/// time in descending order (newest first). Setting `include_destroyed`
+/// retains destroyed entries in the same deterministic order.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ListSandboxesRequest {
