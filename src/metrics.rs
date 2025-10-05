@@ -107,6 +107,7 @@ pub struct PersistentSummary {
     pub age_secs: Option<u64>,
     pub last_exit: Option<RunOutcome>,
     pub recent_executions: Vec<RunOutcome>,
+    pub log_path: Option<String>,
 }
 
 pub fn write_run_summary(path: &Path, summary: &RunSummary) -> PalinodeResult<()> {
@@ -121,6 +122,7 @@ pub fn write_persistent_summary(path: &Path, status: &StatusResponse) -> Palinod
         age_secs: status.age_secs,
         last_exit: status.last_exit.clone(),
         recent_executions: status.recent_executions.clone(),
+        log_path: status.log_path.clone(),
     };
 
     write_json(path, &summary)

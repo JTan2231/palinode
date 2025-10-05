@@ -191,7 +191,7 @@ fn runtime_error_to_error_response(err: RuntimeError) -> ErrorResponse {
         },
         RuntimeError::Destroyed(id) => ErrorResponse {
             sandbox_id: Some(id),
-            reason: ReasonCode::Internal,
+            reason: ReasonCode::Gone,
             message: format!("sandbox {id} has been destroyed"),
         },
         RuntimeError::TtlExpired(id) => ErrorResponse {
@@ -428,6 +428,18 @@ mod tests {
             })
             .await
             .expect("destroy should succeed");
+
+        let err = client
+            .destroy(DestroySandboxRequest {
+                sandbox_id: status.sandbox_id,
+                reason: Some("repeat".into()),
+            })
+            .await
+            .expect_err("repeat destroy should fail");
+        assert!(
+            err.to_string().contains("sandbox"),
+            "unexpected error message: {err}"
+        );
 
         server_task.abort();
         let _ = server_task.await;

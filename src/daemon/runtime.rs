@@ -111,9 +111,11 @@ impl SupervisorRuntime {
             total_duration_ms,
         );
 
+        let log_path = logger.as_ref().map(|log| log.path().display().to_string());
+
         match execution {
             Ok(execution) => {
-                let mut outcome = self.build_outcome(sandbox_id, execution);
+                let mut outcome = self.build_outcome(sandbox_id, execution, log_path.clone());
                 outcome.metrics = metrics.clone();
                 if let Some(log) = &logger {
                     if let Err(err) = log.log_exec_outcome(&outcome) {
@@ -129,7 +131,8 @@ impl SupervisorRuntime {
                 Ok(outcome)
             }
             Err(ExecError::TimedOut { stdout, stderr, .. }) => {
-                let mut outcome = self.build_timeout_outcome(sandbox_id, stdout, stderr);
+                let mut outcome =
+                    self.build_timeout_outcome(sandbox_id, stdout, stderr, log_path.clone());
                 outcome.metrics = metrics.clone();
                 if let Some(log) = &logger {
                     if let Err(err) = log.log_exec_outcome(&outcome) {
@@ -145,7 +148,11 @@ impl SupervisorRuntime {
                 Ok(outcome)
             }
             Err(ExecError::Spawn { source }) => {
-                let mut outcome = self.build_spawn_failure_outcome(sandbox_id, source.to_string());
+                let mut outcome = self.build_spawn_failure_outcome(
+                    sandbox_id,
+                    source.to_string(),
+                    log_path.clone(),
+                );
                 outcome.metrics = metrics.clone();
                 if let Some(log) = &logger {
                     if let Err(err) = log.log_exec_outcome(&outcome) {
@@ -285,9 +292,11 @@ impl SupervisorRuntime {
             total_duration_ms,
         );
 
+        let log_path = logger.as_ref().map(|log| log.path().display().to_string());
+
         match execution {
             Ok(result) => {
-                let mut outcome = self.build_outcome(sandbox_id, result);
+                let mut outcome = self.build_outcome(sandbox_id, result, log_path.clone());
                 outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
@@ -301,7 +310,8 @@ impl SupervisorRuntime {
                 Ok(outcome)
             }
             Err(ExecError::TimedOut { stdout, stderr, .. }) => {
-                let mut outcome = self.build_timeout_outcome(sandbox_id, stdout, stderr);
+                let mut outcome =
+                    self.build_timeout_outcome(sandbox_id, stdout, stderr, log_path.clone());
                 outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
@@ -315,7 +325,11 @@ impl SupervisorRuntime {
                 Ok(outcome)
             }
             Err(ExecError::Spawn { source }) => {
-                let mut outcome = self.build_spawn_failure_outcome(sandbox_id, source.to_string());
+                let mut outcome = self.build_spawn_failure_outcome(
+                    sandbox_id,
+                    source.to_string(),
+                    log_path.clone(),
+                );
                 outcome.metrics = metrics.clone();
                 {
                     let sandbox = self
@@ -380,16 +394,21 @@ impl SupervisorRuntime {
             .active
             .get(&sandbox_id)
             .and_then(|sandbox| sandbox.log.clone());
-        {
+        let already_destroyed = {
             let sandbox = self
                 .active
                 .get_mut(&sandbox_id)
                 .ok_or(RuntimeError::NotFound(sandbox_id))?;
             if sandbox.destroyed {
-                return Ok(());
+                true
+            } else {
+                sandbox.phase = SandboxPhase::Destroying;
+                sandbox.is_running = false;
+                false
             }
-            sandbox.phase = SandboxPhase::Destroying;
-            sandbox.is_running = false;
+        };
+        if already_destroyed {
+            return Err(RuntimeError::Destroyed(sandbox_id));
         }
         self.record_phase(&sandbox_id, SandboxPhase::Destroying, logger.as_ref());
 
@@ -420,7 +439,12 @@ impl SupervisorRuntime {
         Ok(())
     }
 
-    fn build_outcome(&self, sandbox_id: SandboxId, execution: ExecutionResult) -> RunOutcome {
+    fn build_outcome(
+        &self,
+        sandbox_id: SandboxId,
+        execution: ExecutionResult,
+        log_path: Option<String>,
+    ) -> RunOutcome {
         let mut outcome = RunOutcome {
             sandbox_id,
             exit_code: execution.exit_code,
@@ -428,6 +452,7 @@ impl SupervisorRuntime {
             stderr: execution.stderr,
             reason: None,
             metrics: RuntimeMetrics::default(),
+            log_path,
         };
 
         if outcome.exit_code != Some(0) {
@@ -442,6 +467,7 @@ impl SupervisorRuntime {
         sandbox_id: SandboxId,
         stdout: String,
         stderr: String,
+        log_path: Option<String>,
     ) -> RunOutcome {
         RunOutcome {
             sandbox_id,
@@ -450,10 +476,16 @@ impl SupervisorRuntime {
             stderr,
             reason: Some(ReasonCode::Timeout),
             metrics: RuntimeMetrics::default(),
+            log_path,
         }
     }
 
-    fn build_spawn_failure_outcome(&self, sandbox_id: SandboxId, stderr: String) -> RunOutcome {
+    fn build_spawn_failure_outcome(
+        &self,
+        sandbox_id: SandboxId,
+        stderr: String,
+        log_path: Option<String>,
+    ) -> RunOutcome {
         RunOutcome {
             sandbox_id,
             exit_code: None,
@@ -461,6 +493,7 @@ impl SupervisorRuntime {
             stderr,
             reason: Some(ReasonCode::ExecFailed),
             metrics: RuntimeMetrics::default(),
+            log_path,
         }
     }
 
@@ -682,6 +715,10 @@ impl PersistentSandbox {
             age_secs: self.age_secs(),
             last_exit: executions.first().cloned(),
             recent_executions: executions,
+            log_path: self
+                .log
+                .as_ref()
+                .map(|log| log.path().display().to_string()),
         }
     }
 
@@ -955,7 +992,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn destroy_is_idempotent() {
+    async fn destroy_returns_gone_on_repeat() {
         let (mut runtime, config) = setup_runtime().await;
         let status = runtime
             .create(CreateSandboxRequest {
@@ -975,13 +1012,18 @@ mod tests {
             .await
             .expect("first destroy should succeed");
 
-        runtime
+        let err = runtime
             .destroy(DestroySandboxRequest {
                 sandbox_id: status.sandbox_id,
                 reason: Some("repeat".into()),
             })
             .await
-            .expect("second destroy should be idempotent");
+            .expect_err("second destroy should return an error");
+
+        match err {
+            RuntimeError::Destroyed(id) => assert_eq!(id, status.sandbox_id),
+            other => panic!("unexpected runtime error: {other:?}"),
+        }
 
         cleanup(&config).await;
     }

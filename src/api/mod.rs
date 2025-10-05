@@ -1,4 +1,5 @@
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -108,6 +109,8 @@ pub struct RunOutcome {
     pub reason: Option<ReasonCode>,
     #[serde(default)]
     pub metrics: crate::metrics::RuntimeMetrics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -119,6 +122,8 @@ pub struct StatusResponse {
     pub last_exit: Option<RunOutcome>,
     #[serde(default)]
     pub recent_executions: Vec<RunOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -138,6 +143,7 @@ pub enum ReasonCode {
     ExecFailed,
     Timeout,
     Cancelled,
+    Gone,
     TtlExpired,
     OomKilled,
     PidsLimitExceeded,
@@ -192,5 +198,13 @@ impl Default for SandboxId {
 impl fmt::Display for SandboxId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for SandboxId {
+    type Err = uuid::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(SandboxId(Uuid::parse_str(s)?))
     }
 }

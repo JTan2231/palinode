@@ -1,6 +1,6 @@
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -22,6 +22,7 @@ pub fn init_logging() {
 #[derive(Clone)]
 pub struct SandboxLog {
     sandbox_id: SandboxId,
+    path: PathBuf,
     file: Arc<Mutex<std::fs::File>>,
 }
 
@@ -33,12 +34,17 @@ impl SandboxLog {
             }
         }
 
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
 
         Ok(SandboxLog {
             sandbox_id,
+            path,
             file: Arc::new(Mutex::new(file)),
         })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn log_phase(&self, phase: SandboxPhase) -> PalinodeResult<()> {
