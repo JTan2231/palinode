@@ -46,3 +46,12 @@ Acceptance: logs present for run_once; fields validated in tests; Metrics non-de
 
 ---
 
+---
+Update (T+9): Treat ListSandboxes as part of the minimum operator observability.
+
+- Surfaces a coarse inventory of active sandboxes without requiring log scraping.
+- Ensure summaries include timestamps to enable simple age/uptime views.
+
+
+---
+

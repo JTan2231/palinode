@@ -24,3 +24,19 @@ Acceptance: examples compile; doc tests for run_once and create/exec pass.
 
 ---
 
+---
+Update (T+9): Add ListSandboxes to public client trait.
+
+Shape (product-level)
+- fn list_sandboxes() -> Result<Vec<SandboxSummary>>
+- SandboxSummary exposes: sandbox_id, phase, created_at, descriptor (optional), last_updated (optional).
+
+Parity
+- Both InProcessClient and SocketClient implement list_sandboxes with identical observable behavior and ordering.
+
+Docs
+- Examples show creating a sandbox then listing and destroying it.
+
+
+---
+

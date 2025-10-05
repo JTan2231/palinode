@@ -40,3 +40,19 @@ Acceptance: manual E2E via CLI for run-once; automated tests cover transport par
 
 ---
 
+---
+Update (T+9): Add ListSandboxes RPC and routing to daemon server.
+
+Scope
+- Extend JSON-framed socket protocol with ListSandboxes request/response carrying sandbox summaries (id, phase, created_at, descriptor).
+- Server: non-blocking handler that snapshots current registry and returns consistent view.
+- Ordering: default by created_at ascending; stable across clients.
+
+Acceptance
+- Socket server responds to ListSandboxes with HTTP-agnostic success envelope and zero or more summaries.
+- When no sandboxes exist, returns empty list (not error).
+- Round-trip tested alongside Status/Create/Exec/Destroy parity.
+
+
+---
+

@@ -1,14 +1,14 @@
-SNAPSHOT — palinode (time T+8)
+SNAPSHOT — palinode (time T+9)
 
 CODE STATE
 - Public Rust library surface with shared API types and clients:
   - api/mod.rs defines SandboxRequest/Response, Run/Create/Destroy/Status types, ResourceLimits, PolicyHints, ReasonCode, SandboxPhase, and SandboxId; rustdoc to be expanded with protocol/versioning notes.
   - lib.rs re-exports public client traits/types and error/result and metrics.
   - Client implementations:
-    • InProcessClient delegates run_once to SupervisorRuntime; create/destroy/status still unimplemented.
-    • SocketClient implemented: connects to UNIX socket, uses length-prefixed framing with JSON payloads; supports run_once with parity to InProcessClient; other actions pending.
+    • InProcessClient delegates run_once to SupervisorRuntime; create/destroy/status still unimplemented; ListSandboxes PLANNED (see S6/S10), not yet implemented.
+    • SocketClient implemented: connects to UNIX socket, uses length-prefixed framing with JSON payloads; supports run_once; other actions pending; ListSandboxes PLANNED.
 - Orchestration layer over UNIX socket:
-  - api/socket.rs implements SandboxdSocketServer: binds/removes socket file, accepts connections, reads/writes framed JSON, routes RunOnce to Supervisor, returns structured errors; Status handler returns explicit not-implemented. Socket file cleaned up via Drop guard.
+  - api/socket.rs implements SandboxdSocketServer: binds/removes socket file, accepts connections, reads/writes framed JSON, routes RunOnce to Supervisor, returns structured errors; Status handler returns not-implemented. Socket file cleaned up via Drop guard. ListSandboxes RPC PLANNED.
   - Tests cover: run_once parity between SocketClient and InProcessClient; invalid request propagation over socket.
 - Supervisor & runtime behavior (host-only execution; timeout + phase logging):
   - daemon/supervisor.rs wires DaemonConfig and SupervisorRuntime; exposes run_once that calls runtime.execute.
@@ -17,41 +17,36 @@ CODE STATE
   - daemon/config.rs prepares state/log/work dirs and socket path (defaults under temp/palinode or PALINODE_STATE_DIR override).
 - Metrics struct (metrics.rs) defined and included in RunOutcome; currently populated with defaults (no timings yet).
 - Teardown (teardown.rs): TeardownPlan::execute removes the sandbox work directory; idempotent for that path; does not handle mounts/processes/cgroups.
-- Binaries: stubs exist for sandboxctl and sandboxd; daemon has a functional socket server component available to wire.
+- Binaries: stubs exist for sandboxctl and sandboxd; CLI wiring for list PLANNED to mirror library/daemon once ListSandboxes exists.
 - Placeholders for future subsystems exist (ns.rs, policy.rs, cgroups.rs, rootfs.rs, entry/sandbox_init.rs, logging.rs), but no functional isolation/resource enforcement yet.
 
 NARRATIVE STATE
 Primary Objective
 - Deliver both ephemeral and persistent sandbox lifecycles with deterministic behavior, evolving toward strong isolation and observability. Maintain library-first API with daemon/CLI parity.
 
-Recent Progress (since T+7)
-- Solidified MVP: run_once parity validated over socket and in-process; teardown idempotency verified; structured error propagation confirmed. Planning shifted to persistent lifecycle and observability.
+Recent Progress (since T+8)
+- Scoped and prioritized an operator-facing inventory: ListSandboxes across library, daemon socket, and CLI; acceptance and parity requirements defined with a concrete integration test harness outline.
 
 Key Promises vs Current Delivery
 - Deterministic sandbox lifecycle (ephemeral): run_once implemented end-to-end, phases logged, timeout supported, teardown guaranteed; cancellation not exposed; per-phase metrics absent. PROMISE MET for MVP.
-- Persistent sandbox lifecycle: Not implemented; API types exist but supervisor/runtime do not maintain persistent contexts. Elevated to current focus with concrete acceptance in TODO.
-- Strict containment (namespaces, caps drop, seccomp, mounts): Not implemented; execution occurs on host namespaces.
-- Resource isolation (cgroups v2) with observable limits/events: Not implemented.
-- Orchestration API over UNIX socket with logs/metrics: RunOnce implemented end-to-end; Status returns not-implemented; protocol uses length-prefixed framed JSON; logging via tracing only.
-- Public Rust library API parity: InProcessClient and SocketClient support run_once; create/destroy/status unimplemented.
-- CLI wrapper: Binaries present; wire-up pending.
+- Persistent sandbox lifecycle: Not implemented; API types exist but supervisor/runtime do not maintain persistent contexts. Elevated to current focus along with inventory visibility (ListSandboxes ties to the same registry).
+- Operator observability/inventory: ListSandboxes defined (product level) for API/daemon/CLI; implementation pending.
+- Orchestration API over UNIX socket with logs/metrics: RunOnce implemented; Status not implemented; ListSandboxes planned with stable ordering and snapshot semantics.
+- Public Rust Library API parity: run_once available; list/create/destroy/status pending; parity commitments captured.
+- CLI wrapper: Binaries present; `sandboxctl list` UX defined; implementation pending.
 
 ACTIVE THREADS
 - S1 — MVP Sandbox Lifecycle: Ephemeral run_once path COMPLETE at T+7. Archived; informs S1-P.
-- S1-P — Persistent Sandbox Mode: Define Create/Exec/Status/Destroy; implement in-process registry and extend socket routing; ensure sequential exec semantics; idempotent Destroy; parity tests planned. PRIORITY: High.
-- S2 — RootFS Template & Verification: rootfs.rs exists; verification/prep not yet implemented.
-- S3 — Namespaced Execution Context: ns.rs and entry/sandbox_init.rs exist; no unshare/pivot_root yet; keep API contract stable for future swap.
-- S4 — Policy Enforcement (Inside Namespace): policy.rs placeholder; no seccomp/caps logic yet.
-- S5 — Resource Control (cgroups v2): cgroups.rs placeholder; no enforcement/sampling yet.
-- S6 — Orchestration Layer & API: Transport implemented for RunOnce with parity tests; next: Status and persistent actions; daemon/CLI wire-up and basic hardening.
-- S7 — Observability: Plan to emit JSONL per-sandbox logs and basic metrics; metrics struct to be populated.
-- S8 — Teardown & Wipe Invariants: Teardown removes work dir; broaden to future mounts/processes/cgroups; add audit helper scaffold.
-- S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending.
-- S10 — Public Rust Library API: run_once via InProcess and Socket implemented; other methods unimplemented; examples/tests pending; docs to expand.
+- S1-P — Persistent Sandbox Mode: Define Create/Exec/Status/Destroy; implement in-process registry and extend socket routing; ensure sequential exec semantics; idempotent Destroy; parity tests planned. PRIORITY: High. Depends on registry which will also power ListSandboxes.
+- S6 — Orchestration Layer & API: Transport implemented for RunOnce with parity tests; next: Status, persistent actions, and new ListSandboxes RPC with stable ordering/snapshot semantics; daemon/CLI wire-up and basic hardening.
+- S7 — Observability: Minimum operator view is ListSandboxes with timestamps and phases; integrate with Status semantics; metrics population still pending.
+- S9 — Scheduler/SDK Integration: Client trait present; binaries exist; CLI behavior pending; `sandboxctl list` will mirror library and socket behavior including JSON output mode.
+- S10 — Public Rust Library API: Add ListSandboxes to the client trait and types; InProcess and Socket implementations must match ordering and fields; examples/tests to demonstrate create → list → destroy.
 
 ACCEPTANCE (System-Level)
 - Ephemeral run_once: end-to-end success/failure/timeout mapping with clean teardown across both clients; CURRENT: satisfied at T+7.
 - Persistent sandbox: Create returns sandbox_id and Ready; multiple Execs run sequentially in the same sandbox until Destroy; Status reflects phases; Destroy cleans up; CURRENT: not implemented; acceptance defined in TODO.
+- ListSandboxes inventory: Library method, socket RPC, and CLI command return a consistent, ordered list of sandbox summaries (id, phase, created_at, descriptor). After Destroy, entries disappear from default list. Works when empty. Parity across clients. CURRENT: planned; tests to cover in-process vs socket parity and CLI output modes.
 - Isolation/policy/resource limits: not implemented.
 - Rootfs integrity verification: not implemented.
-- API parity between library and socket: run_once parity achieved; persistent lifecycle and Status pending; CLI wiring pending.
+- API parity between library and socket: run_once parity achieved; persistent lifecycle, Status, and ListSandboxes pending; CLI wiring pending.

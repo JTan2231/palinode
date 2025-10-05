@@ -42,3 +42,18 @@ Anchors
 
 ---
 
+---
+Update (T+9): Add `sandboxctl list` UX.
+
+CLI Behavior (MVP)
+- `sandboxctl list` prints table: ID  PHASE  AGE  DESC
+- Flags: `-q/--quiet` (ids only), `--all` (include Finished entries still retained), `--json` (machine-readable; mirrors library types).
+- Exit codes: 0 on success, non-zero on transport/errors.
+
+Acceptance
+- With a running daemon, command returns consistent results with library list, sorted by created_at.
+- Works when no sandboxes exist (prints header and nothing else; exit 0).
+
+
+---
+
