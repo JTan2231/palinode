@@ -42,3 +42,22 @@ Anchors
 
 ---
 
+Update (T+3): Minimal host-execution lifecycle wired.
+- Runtime.execute now:
+  - Validates command, allocates SandboxId, prepares per-run work dir, executes via tokio::process::Command with cwd set to that dir, captures stdout/err/exit, maps non-zero exit to ReasonCode::ExecFailed.
+  - Invokes TeardownPlan to remove the work dir post-run.
+- Gaps: no namespaces/rootfs/cgroups, no phase events, no timeouts/cancel, metrics defaulted.
+
+Next Increments (Product-Level) — narrowed to immediate deltas:
+- Phase signaling & minimal logging hooks:
+  - Supervisor emits phase transitions (Preparing→Launching→Running→Teardown→Finished). Acceptance: per-run phases visible via structured logs or in-memory events (temporary) and reflected in StatusResponse when available.
+- Timeout semantics:
+  - Honor RunRequest.timeout_secs by terminating the process and surfacing ReasonCode::Timeout with partial output. Acceptance: a long-running command is cut at timeout and teardown runs; exit_code may be None; reason=Timeout.
+- Idempotent teardown across errors:
+  - Ensure TeardownPlan::execute is called on both success and failure paths; Acceptance: work dir removed even if exec spawn fails.
+- Error mapping refinement:
+  - Distinguish spawn failure (ReasonCode::ExecFailed) vs timeout vs internal I/O; Acceptance: error-to-reason mapping documented and covered by tests.
+
+
+---
+

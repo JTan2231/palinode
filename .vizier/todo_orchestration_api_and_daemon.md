@@ -47,3 +47,16 @@ Anchors
 
 ---
 
+Update (T+3): Library-first run_once is functional via InProcessClient; socket path remains unimplemented. Daemon config prepares socket/log/work dirs.
+
+Next Increments (Product-Level) — aligned with current runtime:
+- Socket protocol MVP (run_once only):
+  - Implement length-prefixed JSON over UNIX socket for SandboxRequest::RunOnce and SandboxResponse::RunOnce. Acceptance: sandboxctl can issue run_once and receive stdout/err/exit_code/metrics matching InProcessClient.
+- Daemon loop bootstrap:
+  - Start accept loop in api/socket.rs using configured socket path; clean up stale socket on start; per-connection handler delegates to SandboxSupervisor::run_once. Acceptance: concurrent run_once calls succeed; errors return ErrorResponse with ReasonCode mapping from runtime.
+- Parity test:
+  - Add a test that runs the same RunRequest via InProcessClient and SocketClient (once implemented) and compares RunOutcome (excluding sandbox_id).
+
+
+---
+

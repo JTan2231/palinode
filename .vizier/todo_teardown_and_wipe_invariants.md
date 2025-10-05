@@ -24,3 +24,16 @@ Anchors
 
 ---
 
+Update (T+3): TeardownPlan::execute now called from runtime and removes the sandbox work directory if present. It is idempotent for missing directories. Still no mount/process/cgroup handling or audit utilities.
+
+Next Increments (Product-Level) — immediate focus:
+- Broaden teardown surface:
+  - Extend plan to handle mounts/processes/cgroups when they are introduced; for now, codify contract that work dir must be removed on any outcome. Acceptance: post-run, the work dir path does not exist; calling execute twice is a no-op.
+- Failure-hardening:
+  - If exec fails before creating work dir, teardown should not error; if partial files exist, they are removed. Acceptance: simulated early failures leave no residual directory.
+- Add an audit helper (scaffold):
+  - Provide a simple audit function that checks only for work dir absence now; later extended for mounts/cgroups. Acceptance: audit returns clean immediately post-run.
+
+
+---
+
